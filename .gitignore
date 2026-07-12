@@ -1,0 +1,19 @@
+# Node
+node_modules/
+.next/
+
+# Java
+target/
+
+# IDE
+.vscode/
+
+# Logs
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local Node download
+node-v20.11.1-win-x64/

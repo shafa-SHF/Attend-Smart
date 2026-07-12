@@ -1,0 +1,25 @@
+package com.attendsmart.model;
+
+import io.quarkus.mongodb.panache.PanacheMongoEntity;
+import io.quarkus.mongodb.panache.common.MongoEntity;
+import java.time.Instant;
+import java.util.List;
+
+@MongoEntity(collection = "attendance_records")
+public class AttendanceRecord extends PanacheMongoEntity {
+    public String studentId;
+    public String sessionId;
+    public Instant timestamp;
+    public String status; // PRESENT, ABSENT, LATE
+    public List<String> verificationMethods; // QR, GPS, FACE
+    public String location;
+    public String facePhotoBase64;
+
+    public static List<AttendanceRecord> findByStudent(String studentId) {
+        return list("studentId", studentId);
+    }
+
+    public static List<AttendanceRecord> findBySession(String sessionId) {
+        return list("sessionId", sessionId);
+    }
+}

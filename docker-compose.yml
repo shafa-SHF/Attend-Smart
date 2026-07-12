@@ -1,0 +1,56 @@
+version: "3.9"
+
+services:
+  mongodb:
+    image: mongo:7.0
+    container_name: attendsmart-mongo
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    environment:
+      MONGO_INITDB_DATABASE: attendsmart
+    networks:
+      - attendsmart-net
+
+  backend:
+    build:
+      context: ./backend-quarkus
+      dockerfile: src/main/docker/Dockerfile.jvm
+    container_name: attendsmart-backend
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    depends_on:
+      - mongodb
+    environment:
+      QUARKUS_MONGODB_CONNECTION_STRING: mongodb://mongodb:27017/attendsmart
+      QUARKUS_HTTP_CORS: "true"
+      QUARKUS_HTTP_CORS_ORIGINS: "http://localhost:3000"
+      QUARKUS_HTTP_CORS_HEADERS: "accept, authorization, content-type, x-requested-with"
+      QUARKUS_HTTP_CORS_METHODS: "GET,POST,PUT,DELETE,OPTIONS"
+    networks:
+      - attendsmart-net
+
+  frontend:
+    build:
+      context: ./frontend-nextjs
+      dockerfile: Dockerfile
+    container_name: attendsmart-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    environment:
+      NEXT_PUBLIC_API_URL: http://backend:8080
+    networks:
+      - attendsmart-net
+
+volumes:
+  mongo_data:
+
+networks:
+  attendsmart-net:
+    driver: bridge
