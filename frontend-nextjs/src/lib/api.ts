@@ -1,4 +1,4 @@
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8081";
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8080";
 
 function getToken(): string | null {
   if (typeof window === "undefined") return null;
@@ -47,6 +47,11 @@ export interface AuthPayload {
   name: string;
   email: string;
   role: string;
+  classCode?: string | null;
+  batchYear?: number | null;
+  currentSemester?: number | null;
+  activeAcademicPeriod?: string | null;
+  mustChangePassword?: boolean;
 }
 
 export const authApi = {
@@ -58,12 +63,12 @@ export const authApi = {
 
   /**
    * Open student self-registration. The backend always assigns role=STUDENT
-   * regardless of any role field in the payload.
+   * and auto-enrolls the student in active-period subjects for their batch 24/25 classCode.
    */
-  register: (name: string, email: string, password: string) =>
+  register: (name: string, email: string, password: string, classCode: string) =>
     request<AuthPayload>("/api/auth/register", {
       method: "POST",
-      body: JSON.stringify({ name, email, password }),
+      body: JSON.stringify({ name, email, password, classCode }),
     }),
 };
 
@@ -74,36 +79,143 @@ export interface UserProfile {
   name: string;
   email: string;
   role: string;
+  classCode?: string | null;
+  batchYear?: number | null;
+  currentSemester?: number | null;
+  activeAcademicPeriod?: string | null;
+  activeTermType?: string | null;
+  nextQueuedPeriod?: string | null;
+  nextQueuedSemester?: number | null;
+  programName?: string | null;
+  mustChangePassword?: boolean;
 }
 
 export const usersApi = {
   me: () => request<UserProfile>("/api/users/me"),
   list: () => request<UserProfile[]>("/api/users"),
   getById: (id: string) => request<UserProfile>(`/api/users/${id}`),
-  update: (id: string, data: { name?: string; role?: string }) =>
+  update: (id: string, data: { name?: string; role?: string; classCode?: string }) =>
     request<UserProfile>(`/api/users/${id}`, {
       method: "PUT",
       body: JSON.stringify(data),
     }),
   delete: (id: string) =>
     request<void>(`/api/users/${id}`, { method: "DELETE" }),
+  changeMyPassword: (currentPassword: string, newPassword: string) =>
+    request<UserProfile>("/api/users/me/password", {
+      method: "POST",
+      body: JSON.stringify({ currentPassword, newPassword }),
+    }),
+  provisionLecturer: (data: {
+    name: string;
+    email: string;
+    temporaryPassword: string;
+  }) =>
+    request<UserProfile>("/api/users/lecturers", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+};
+
+// ─── Subjects & Enrollments ───────────────────────────────────────────────────
+
+export interface Subject {
+  id: string;
+  code: string;
+  name: string;
+  lecturerId: string;
+  lecturerName?: string;
+  lecturerNote?: string | null;
+  defaultFloor: string;
+  defaultRoom: string;
+  schedule: string;
+  academicPeriod?: string;
+  semester?: number | null;
+  activePeriod?: boolean;
+  termType?: "ODD" | "EVEN" | null;
+  termStatus?: "ACTIVE" | "QUEUED_AFTER_GASAL" | "ARCHIVED" | null;
+  classCodes?: string[];
+  dayOfWeek?: string;
+  startTime?: string;
+  endTime?: string;
+  timezone?: string;
+  enrolledStudentIds: string[];
+}
+
+export const subjectsApi = {
+  list: (period?: string) =>
+    request<Subject[]>(
+      period ? `/api/subjects?period=${encodeURIComponent(period)}` : "/api/subjects"
+    ),
+  getById: (id: string) => request<Subject>(`/api/subjects/${id}`),
+  listStudents: () => request<UserProfile[]>("/api/subjects/students"),
+  create: (data: {
+    code: string;
+    name: string;
+    lecturerId: string;
+    defaultFloor?: string;
+    defaultRoom?: string;
+    schedule?: string;
+    enrolledStudentIds?: string[];
+  }) =>
+    request<Subject>("/api/subjects", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  update: (
+    subjectId: string,
+    data: {
+      name?: string;
+      lecturerId?: string;
+      defaultFloor?: string;
+      defaultRoom?: string;
+      schedule?: string;
+    }
+  ) =>
+    request<Subject>(`/api/subjects/${subjectId}`, {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+  updateEnrollments: (subjectId: string, enrolledStudentIds: string[]) =>
+    request<Subject>(`/api/subjects/${subjectId}/enrollments`, {
+      method: "PUT",
+      body: JSON.stringify({ enrolledStudentIds }),
+    }),
 };
 
 // ─── Sessions ─────────────────────────────────────────────────────────────────
 
 export interface ClassSession {
   id: string;
+  subjectId?: string;
+  courseCode?: string;
   courseName: string;
   lecturerId: string;
-  qrCodePayload: string;
+  /** Redacted (null/undefined) for STUDENT callers; use sessionsApi.getLiveQr() on lecturer views. */
+  qrCodePayload?: string | null;
   floor: string;
   room: string;
   isActive: boolean;
   createdAt: string;
+  expiresAt?: string | null;
+  closedAt?: string | null;
+}
+
+export interface LiveQrPayload {
+  sessionId: string;
+  qrCodePayload: string;
+  rotationEnabled: boolean;
+  stepSeconds: number;
+  graceBuckets: number;
+  bucket: number;
+  issuedAt: string;
+  expiresAt?: string | null;
+  secondsRemaining: number;
 }
 
 export const sessionsApi = {
   create: (data: {
+    subjectId?: string;
     courseName: string;
     floor: string;
     room: string;
@@ -112,8 +224,10 @@ export const sessionsApi = {
       method: "POST",
       body: JSON.stringify(data),
     }),
+  listAll: () => request<ClassSession[]>("/api/sessions"),
   listActive: () => request<ClassSession[]>("/api/sessions/active"),
   getById: (id: string) => request<ClassSession>(`/api/sessions/${id}`),
+  getLiveQr: (id: string) => request<LiveQrPayload>(`/api/sessions/${id}/qr`),
   close: (id: string) =>
     request<ClassSession>(`/api/sessions/${id}/close`, { method: "POST" }),
 };
@@ -123,7 +237,12 @@ export const sessionsApi = {
 export interface AttendanceRecord {
   id: string;
   studentId: string;
+  studentName?: string;
+  studentEmail?: string;
   sessionId: string;
+  subjectId?: string;
+  courseCode?: string;
+  courseName?: string;
   timestamp: string;
   status: "PRESENT" | "LATE" | "ABSENT";
   verificationMethods: string[];
@@ -144,7 +263,28 @@ export interface FaceVerifyResult {
   reason: string;
 }
 
+export interface QrVerifyResult {
+  qrVerificationToken: string;
+  expiresAt: string;
+  sessionId: string;
+  subjectId?: string;
+  courseCode?: string;
+  courseName: string;
+  floor: string;
+  room: string;
+}
+
 export const attendanceApi = {
+  /**
+   * Immediately validate a scanned rotating (or dev-static) QR payload on the server.
+   * Returns a short-lived HMAC-signed `qrVerificationToken` bound to studentId + sessionId.
+   */
+  verifyQr: (qrCodePayload: string) =>
+    request<QrVerifyResult>("/api/attendance/verify-qr", {
+      method: "POST",
+      body: JSON.stringify({ qrCodePayload }),
+    }),
+
   /**
    * Submit a Base64-encoded live snapshot for biometric matching.
    * Returns `faceMatchToken` on APPROVED that must be forwarded to checkIn.
@@ -156,7 +296,8 @@ export const attendanceApi = {
     }),
 
   checkIn: (data: {
-    qrCodePayload: string;
+    qrVerificationToken?: string | null;
+    qrCodePayload?: string;
     floor: string;
     room: string;
     faceMatchToken?: string | null;

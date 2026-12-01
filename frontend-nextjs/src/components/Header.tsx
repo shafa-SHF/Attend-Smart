@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
+import ProfileMenu from "@/components/ProfileMenu";
 
 /* ─── nav item definitions per role ─────────────────────────────────────── */
 const NAV_MAP: Record<
@@ -23,11 +24,6 @@ const NAV_MAP: Record<
       label: "Records",
       route: "/student/records",
       d: "M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z",
-    },
-    {
-      label: "Profile",
-      route: "/student/profile",
-      d: "M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z",
     },
   ],
   LECTURER: [
@@ -59,34 +55,11 @@ const NAV_MAP: Record<
 export default function Header() {
   const router = useRouter();
   const pathname = usePathname();
-  const dropdownRef = useRef<HTMLDivElement>(null);
-
-  const [name, setName] = useState("John Doe");
   const [role, setRole] = useState("STUDENT");
-  const [showDropdown, setShowDropdown] = useState(false);
 
   useEffect(() => {
-    setName(localStorage.getItem("userName") || "John Doe");
     setRole(localStorage.getItem("userRole") || "STUDENT");
   }, []);
-
-  // Close dropdown when clicking outside
-  useEffect(() => {
-    const handler = (e: MouseEvent) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
-        setShowDropdown(false);
-      }
-    };
-    document.addEventListener("mousedown", handler);
-    return () => document.removeEventListener("mousedown", handler);
-  }, []);
-
-  const handleLogout = () => {
-    localStorage.clear();
-    document.cookie = "attendsmart_token=; path=/; max-age=0";
-    document.cookie = "attendsmart_role=; path=/; max-age=0";
-    router.push("/login");
-  };
 
   const handleLogoClick = () => {
     const home =
@@ -99,7 +72,6 @@ export default function Header() {
   };
 
   const navItems = NAV_MAP[role] ?? [];
-  const initials = name.split(" ").map((w) => w[0]).join("").slice(0, 2).toUpperCase();
 
   return (
     <header className="w-full bg-white border-b border-slate-200 py-0 px-5 sm:px-7 flex items-center justify-between z-40 select-none shadow-sm sticky top-0 h-14">
@@ -167,55 +139,7 @@ export default function Header() {
           </>
         )}
 
-        {/* Profile avatar + dropdown */}
-        <div className="relative" ref={dropdownRef}>
-          <button
-            id="profile-menu-button"
-            onClick={() => setShowDropdown((p) => !p)}
-            className="flex items-center gap-3 focus:outline-none hover:bg-slate-50 pl-1.5 pr-3 py-1.5 rounded-2xl transition-all cursor-pointer"
-            aria-haspopup="true"
-            aria-expanded={showDropdown}
-          >
-            {/* Avatar circle */}
-            <div className="w-10 h-10 rounded-full bg-[#0D1B3E] text-white flex items-center justify-center font-extrabold text-xs shadow-inner uppercase shrink-0">
-              {initials}
-            </div>
-            {/* Name + role label — hidden on very small screens */}
-            <div className="hidden sm:flex flex-col items-start leading-none">
-              <span className="text-xs font-bold text-[#0D1B3E] truncate max-w-[120px]">{name}</span>
-              <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider mt-1">{role.toLowerCase()}</span>
-            </div>
-            {/* Chevron */}
-            <svg
-              className={`w-3 h-3 text-slate-400 transition-transform duration-200 shrink-0 ${showDropdown ? "rotate-180" : ""}`}
-              fill="none" stroke="currentColor" strokeWidth="2.5" viewBox="0 0 24 24"
-            >
-              <path strokeLinecap="round" strokeLinejoin="round" d="M19 9l-7 7-7-7" />
-            </svg>
-          </button>
-
-          {/* Dropdown */}
-          {showDropdown && (
-            <div className="absolute right-0 mt-2 w-44 bg-white rounded-2xl border border-slate-200 shadow-xl py-1.5 z-50 origin-top-right animate-fade-in">
-              {/* User info (always shown in dropdown for quick reference) */}
-              <div className="px-4 py-2.5 border-b border-slate-100">
-                <p className="text-[11px] font-extrabold text-[#0D1B3E] truncate">{name}</p>
-                <p className="text-[9px] font-bold text-slate-400 uppercase tracking-wider">{role.toLowerCase()}</p>
-              </div>
-              {/* Sign out */}
-              <button
-                id="sign-out-button"
-                onClick={handleLogout}
-                className="w-full text-left px-4 py-2.5 text-[11px] font-bold text-red-600 hover:bg-red-50 transition-all flex items-center gap-2 rounded-b-2xl cursor-pointer"
-              >
-                <svg className="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15M12 9l-3 3m0 0l3 3m-3-3h12.75" />
-                </svg>
-                Sign Out
-              </button>
-            </div>
-          )}
-        </div>
+        <ProfileMenu />
       </div>
     </header>
   );

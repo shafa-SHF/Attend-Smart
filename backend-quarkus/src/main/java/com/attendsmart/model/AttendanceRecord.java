@@ -2,6 +2,7 @@ package com.attendsmart.model;
 
 import io.quarkus.mongodb.panache.PanacheMongoEntity;
 import io.quarkus.mongodb.panache.common.MongoEntity;
+import org.bson.codecs.pojo.annotations.BsonIgnore;
 import java.time.Instant;
 import java.util.List;
 
@@ -14,6 +15,21 @@ public class AttendanceRecord extends PanacheMongoEntity {
     public List<String> verificationMethods; // QR, GPS, FACE
     public String location;
     public String facePhotoBase64;
+
+    @BsonIgnore
+    public String studentName;
+
+    @BsonIgnore
+    public String studentEmail;
+
+    @BsonIgnore
+    public String subjectId;
+
+    @BsonIgnore
+    public String courseCode;
+
+    @BsonIgnore
+    public String courseName;
 
     public static List<AttendanceRecord> findByStudent(String studentId) {
         return list("studentId", studentId);

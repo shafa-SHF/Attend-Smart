@@ -2,8 +2,8 @@
 
 import { useEffect, useState, useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { QRCodeSVG } from "qrcode.react";
-import { sessionsApi, attendanceApi } from "@/lib/api";
+import RotatingQrDisplay from "@/components/RotatingQrDisplay";
+import { sessionsApi, attendanceApi, subjectsApi } from "@/lib/api";
 import type { ClassSession, AttendanceRecord } from "@/lib/api";
 
 interface FeedEntry {
@@ -19,6 +19,7 @@ export default function LivePanel() {
   const router = useRouter();
 
   const [session, setSession] = useState<ClassSession | null>(null);
+  const [enrolledCount, setEnrolledCount] = useState<number>(0);
   const [records, setRecords] = useState<AttendanceRecord[]>([]);
   const [liveFeed, setLiveFeed] = useState<FeedEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -26,17 +27,30 @@ export default function LivePanel() {
 
   const presentCount = records.filter((r) => r.status === "PRESENT").length;
   const lateCount = records.filter((r) => r.status === "LATE").length;
-  const absentCount = Math.max(0, 10 - (presentCount + lateCount));
+  const absentCount = Math.max(0, Math.max(enrolledCount, presentCount + lateCount) - (presentCount + lateCount));
 
   // ── Load active session on mount ────────────────────────────────────────────
   const loadSession = useCallback(async () => {
     try {
-      const sessions = await sessionsApi.listActive();
+      const [sessions, subjects] = await Promise.all([
+        sessionsApi.listActive(),
+        subjectsApi.list().catch(() => []),
+      ]);
       if (sessions.length > 0) {
-        setSession(sessions[0]);
-        localStorage.setItem("activeSessionId", sessions[0].id);
+        const active = sessions[0];
+        setSession(active);
+        localStorage.setItem("activeSessionId", active.id);
+        const matchedSubject =
+          (active.subjectId
+            ? subjects.find((s) => s.id === active.subjectId)
+            : undefined) ||
+          subjects.find(
+            (s) => s.name.toLowerCase() === active.courseName.toLowerCase()
+          );
+        setEnrolledCount(matchedSubject?.enrolledStudentIds?.length ?? 0);
       } else {
         setSession(null);
+        setEnrolledCount(0);
       }
     } catch (err) {
       console.error(err);
@@ -88,21 +102,6 @@ export default function LivePanel() {
     } catch (err: any) {
       alert(err.message || "Failed to close session.");
     }
-  };
-
-  const downloadQR = () => {
-    const svg = document.querySelector("#qr-code-wrapper svg");
-    if (!svg) return;
-    const svgData = new XMLSerializer().serializeToString(svg);
-    const blob = new Blob([svgData], { type: "image/svg+xml;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `session-qr-${session?.courseName.replace(/\s+/g, '-') || 'live'}.svg`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
   };
 
   const formatTime = (iso: string) =>
@@ -180,7 +179,9 @@ export default function LivePanel() {
             </div>
           </div>
           <div className="flex items-center justify-between">
-            <p className="text-xs font-extrabold text-teal-800">STUDENTS: {records.length}</p>
+            <p className="text-xs font-extrabold text-teal-800">
+              STUDENTS: {records.length} / {enrolledCount}
+            </p>
             <div className="flex gap-2">
               <button
                 onClick={handleClose}
@@ -192,22 +193,15 @@ export default function LivePanel() {
           </div>
         </div>
 
-        {/* Embedded QR Code */}
-        <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-5 flex flex-col items-center justify-center space-y-4">
+        {/* Live Rotating QR Code */}
+        <div className="bg-white border border-slate-200 rounded-2xl shadow-sm p-5 flex flex-col items-center justify-center space-y-3">
           <p className="text-xs font-extrabold text-[#0D1B3E] uppercase tracking-widest">Session QR Code</p>
-          <div id="qr-code-wrapper" className="bg-[#F4F7FC] p-3 rounded-xl border border-slate-200">
-            <QRCodeSVG value={session.qrCodePayload} size={160} />
-          </div>
-          <div className="text-center">
-            <p className="text-[10px] font-mono text-slate-400 mb-3">Scan to check in</p>
-            <button
-              onClick={downloadQR}
-              className="bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs py-2 px-4 rounded-xl transition-all inline-flex items-center gap-2 cursor-pointer border border-slate-200"
-            >
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" /></svg>
-              Download QR SVG
-            </button>
-          </div>
+          <RotatingQrDisplay
+            sessionId={session.id}
+            courseName={session.courseName}
+            size={172}
+            wrapperId="live-panel-qr-wrapper"
+          />
         </div>
 
         {/* Stats */}
@@ -215,7 +209,7 @@ export default function LivePanel() {
           {[
             { label: "Present", count: presentCount, bg: "bg-green-100", text: "text-green-800", num: "text-green-900", icon: "M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z", sub: "On time" },
             { label: "Late", count: lateCount, bg: "bg-orange-100", text: "text-orange-800", num: "text-orange-900", icon: "M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z", sub: "< 15 min" },
-            { label: "Absent", count: absentCount, bg: "bg-red-100", text: "text-red-800", num: "text-red-900", icon: "M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z", sub: "No check-in" },
+            { label: "Absent", count: absentCount, bg: "bg-red-100", text: "text-red-800", num: "text-red-900", icon: "M12 9v3.75m9-.75a9 9 0 11-18 0 9 9 0 0118 0zm-9 3.75h.008v.008H12v-.008z", sub: `Of ${enrolledCount} enrolled` },
           ].map(({ label, count, bg, text, num, icon, sub }) => (
             <div key={label} className={`${bg} rounded-xl p-3 text-center shadow-sm`}>
               <svg className={`w-5 h-5 ${text} mx-auto mb-1`} fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">

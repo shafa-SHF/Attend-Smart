@@ -2,6 +2,7 @@ package com.attendsmart.model;
 
 import io.quarkus.mongodb.panache.PanacheMongoEntity;
 import io.quarkus.mongodb.panache.common.MongoEntity;
+import org.bson.codecs.pojo.annotations.BsonIgnore;
 
 @MongoEntity(collection = "users")
 public class User extends PanacheMongoEntity {
@@ -9,6 +10,34 @@ public class User extends PanacheMongoEntity {
     public String email;
     public String passwordHash;
     public String role; // STUDENT, LECTURER, ADMIN
+    public String classCode; // Batches 24 & 25 only (e.g., TI24T, TI25T)
+    public boolean mustChangePassword;
+
+    /**
+     * Transient academic cohort metadata computed from classCode + active academic period
+     * (e.g. TI24T in 2026/2027 Gasal -> batchYear=2024, currentSemester=5;
+     *       TI25T in 2026/2027 Gasal -> batchYear=2025, currentSemester=3).
+     */
+    @BsonIgnore
+    public Integer batchYear;
+
+    @BsonIgnore
+    public Integer currentSemester;
+
+    @BsonIgnore
+    public String activeAcademicPeriod;
+
+    @BsonIgnore
+    public String activeTermType; // ODD (Gasal) or EVEN (Genap)
+
+    @BsonIgnore
+    public String nextQueuedPeriod; // e.g. "2026/2027 Genap"
+
+    @BsonIgnore
+    public Integer nextQueuedSemester; // e.g. 6 for Batch 24, 4 for Batch 25
+
+    @BsonIgnore
+    public String programName;
 
     /**
      * Base64-encoded JPEG/PNG snapshot captured during student registration.

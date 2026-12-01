@@ -1,7 +1,9 @@
 package com.attendsmart.resource;
 
 import com.attendsmart.model.User;
+import com.attendsmart.service.ClassCohortService;
 import io.smallrye.jwt.build.Jwt;
+import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
@@ -16,6 +18,9 @@ import jakarta.annotation.security.PermitAll;
 @Consumes(MediaType.APPLICATION_JSON)
 @PermitAll
 public class AuthResource {
+
+    @Inject
+    ClassCohortService classCohortService;
 
     // Simple RFC-5322 e-mail pattern (loose but practical)
     private static final Pattern EMAIL_PATTERN =
@@ -33,6 +38,8 @@ public class AuthResource {
         public String name;
         public String email;
         public String password;
+        /** Student class cohort code — batches 24 (2024) and 25 (2025) only (e.g., TI24T, TI25T). */
+        public String classCode;
     }
 
     public static class AuthResponse {
@@ -41,13 +48,34 @@ public class AuthResource {
         public String name;
         public String email;
         public String role;
+        public String classCode;
+        public Integer batchYear;
+        public Integer currentSemester;
+        public String activeAcademicPeriod;
+        public boolean mustChangePassword;
 
-        public AuthResponse(String token, String id, String name, String email, String role) {
+        public AuthResponse(
+                String token,
+                String id,
+                String name,
+                String email,
+                String role,
+                String classCode,
+                Integer batchYear,
+                Integer currentSemester,
+                String activeAcademicPeriod,
+                boolean mustChangePassword
+        ) {
             this.token = token;
             this.id    = id;
             this.name  = name;
             this.email = email;
             this.role  = role;
+            this.classCode = classCode;
+            this.batchYear = batchYear;
+            this.currentSemester = currentSemester;
+            this.activeAcademicPeriod = activeAcademicPeriod;
+            this.mustChangePassword = mustChangePassword;
         }
     }
 
@@ -56,7 +84,8 @@ public class AuthResource {
     @POST
     @Path("/login")
     public Response login(LoginRequest request) {
-        if (request.email == null || request.password == null) {
+        if (request == null || request.email == null || request.password == null
+                || request.email.isBlank() || request.password.isBlank()) {
             return Response.status(Response.Status.BAD_REQUEST)
                     .entity(new ErrorResponse("Email and password are required"))
                     .build();
@@ -65,87 +94,40 @@ public class AuthResource {
         String email = request.email.trim().toLowerCase();
         User user = User.findByEmail(email);
 
-        // Auto-seed fixed system accounts on first boot if they do not yet exist.
-        // Guards ensure each privileged role can only be created once in the database.
-        // If the account already exists under a different lookup (user != null path above
-        // handles it), or if a role cap is hit, we simply skip seeding and fall through
-        // to the standard credential check below.
-        if (user == null) {
-            if ("lecturershafa@gmail.com".equals(email)
-                    && "localpassword".equals(request.password)
-                    && "LECTURER".equalsIgnoreCase(request.role)) {
-                // Lecturer cap: only one active Lecturer profile is allowed at a time.
-                // If one already exists (e.g. seeded previously), skip creation and
-                // fall through — the password check below will authenticate normally.
-                if (User.count("role", "LECTURER") == 0) {
-                    user = new User();
-                    user.name = "Lecturer Shafa";
-                    user.email = email;
-                    user.passwordHash = hashPassword(request.password);
-                    user.role = "LECTURER";
-                    user.persist();
-                } else {
-                    // Already seeded — re-fetch so the password check below can run
-                    user = User.findByEmail(email);
-                }
-            } else if ("admin@attendsmart.com".equals(email)
-                    && "localpassword".equals(request.password)
-                    && "ADMIN".equalsIgnoreCase(request.role)) {
-                // Admin uniqueness: exactly one Administrator identity may exist.
-                if (User.count("role", "ADMIN") == 0) {
-                    user = new User();
-                    user.name = "System Admin";
-                    user.email = email;
-                    user.passwordHash = hashPassword(request.password);
-                    user.role = "ADMIN";
-                    user.persist();
-                } else {
-                    // Already seeded — re-fetch so the password check below can run
-                    user = User.findByEmail(email);
-                }
-            }
+        if (user == null || user.passwordHash == null) {
+            return Response.status(Response.Status.UNAUTHORIZED)
+                    .entity(new ErrorResponse("Invalid email or password"))
+                    .build();
         }
 
-        if (user == null) {
-            // Mock override for empty database testing
-            if ("admin@attendsmart.com".equals(email) && "localpassword".equals(request.password)) {
-                user = new User();
-                user.id = new org.bson.types.ObjectId();
-                user.name = "System Admin";
-                user.email = email;
-                user.role = "ADMIN";
-            } else if ("lecturershafa@gmail.com".equals(email) && "localpassword".equals(request.password)) {
-                user = new User();
-                user.id = new org.bson.types.ObjectId();
-                user.name = "Lecturer Shafa";
-                user.email = email;
-                user.role = "LECTURER";
-            } else {
-                return Response.status(Response.Status.UNAUTHORIZED)
-                        .entity(new ErrorResponse("Invalid email or password"))
-                        .build();
-            }
-        }
-
-        // Explicit override condition: bypass standard password-hashing checks if password is "localpassword"
-        if (!"localpassword".equals(request.password)) {
-            String hashed = hashPassword(request.password);
-            if (!hashed.equals(user.passwordHash)) {
-                return Response.status(Response.Status.UNAUTHORIZED)
-                        .entity(new ErrorResponse("Invalid email or password"))
-                        .build();
-            }
+        String hashed = hashPassword(request.password);
+        if (!hashed.equals(user.passwordHash)) {
+            return Response.status(Response.Status.UNAUTHORIZED)
+                    .entity(new ErrorResponse("Invalid email or password"))
+                    .build();
         }
 
         // Role-based validation
-        if (request.role != null && !request.role.equalsIgnoreCase(user.role)) {
+        if (request.role != null && !request.role.isBlank() && !request.role.equalsIgnoreCase(user.role)) {
             return Response.status(Response.Status.UNAUTHORIZED)
                     .entity(new ErrorResponse("Account exists, but does not have the requested role access"))
                     .build();
         }
 
+        classCohortService.enrichUserCohortMetadata(user);
         String token = buildJwt(user);
-        return Response.ok(new AuthResponse(token, user.id.toString(), user.name, user.email, user.role)).build();
+        return Response.ok(new AuthResponse(
+                token,
+                user.id.toString(),
+                user.name,
+                user.email,
+                user.role,
+                user.classCode,
+                user.batchYear,
+                user.currentSemester,
+                user.activeAcademicPeriod,
+                user.mustChangePassword
+        )).build();
     }
 
     // ─── POST /api/auth/register ──────────────────────────────────────────────
@@ -205,6 +187,15 @@ public class AuthResource {
                     .build();
         }
 
+        // ── Class cohort validation (strictly batches 24 & 25; no 26 batch) ──
+        String classError = classCohortService.validateClassCode(request.classCode);
+        if (classError != null) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(new ErrorResponse(classError))
+                    .build();
+        }
+        ClassCohortService.ParsedClassCode parsedClass = classCohortService.parseClassCode(request.classCode);
+
         // ── Reserved system account guard ─────────────────────────────────────
         // The canonical admin email is a fixed system identity; it cannot be claimed
         // through the public registration flow under any circumstances.
@@ -221,20 +212,35 @@ public class AuthResource {
                     .build();
         }
 
-        // ── Persist the new student ───────────────────────────────────────────
+        // ── Persist the new student & auto-enroll into active-period subjects ─
         User student = new User();
-        student.name         = request.name.trim();
-        student.email        = normalizedEmail;
-        student.passwordHash = hashPassword(request.password);
-        student.role         = "STUDENT"; // Always fixed — never trust a client-supplied role
+        student.name               = request.name.trim();
+        student.email              = normalizedEmail;
+        student.passwordHash       = hashPassword(request.password);
+        student.role               = "STUDENT"; // Always fixed — never trust a client-supplied role
+        student.classCode          = parsedClass.normalizedCode;
+        student.mustChangePassword = false;
 
         student.persist();
+        classCohortService.syncActiveEnrollmentForStudent(student);
 
         // ── Return a signed JWT so the user is immediately signed in ──────────
+        classCohortService.enrichUserCohortMetadata(student);
         String token = buildJwt(student);
         return Response
                 .status(Response.Status.CREATED)
-                .entity(new AuthResponse(token, student.id.toString(), student.name, student.email, student.role))
+                .entity(new AuthResponse(
+                        token,
+                        student.id.toString(),
+                        student.name,
+                        student.email,
+                        student.role,
+                        student.classCode,
+                        student.batchYear,
+                        student.currentSemester,
+                        student.activeAcademicPeriod,
+                        false
+                ))
                 .build();
     }
 

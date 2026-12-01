@@ -2,7 +2,10 @@ package com.attendsmart.resource;
 
 import com.attendsmart.model.AttendanceRecord;
 import com.attendsmart.model.ClassSession;
+import com.attendsmart.model.Subject;
 import com.attendsmart.model.User;
+import com.attendsmart.security.QrSecurityService;
+import java.util.stream.Collectors;
 import jakarta.annotation.security.RolesAllowed;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
@@ -27,14 +30,54 @@ public class AttendanceResource {
     @Inject
     JsonWebToken jwt;
 
+    @Inject
+    QrSecurityService qrSecurityService;
+
     // ─── DTOs ────────────────────────────────────────────────────────────────
 
+    public static class QrVerifyRequest {
+        public String qrCodePayload;
+    }
+
+    public static class QrVerifyResult {
+        public String qrVerificationToken;
+        public Instant expiresAt;
+        public String sessionId;
+        public String subjectId;
+        public String courseCode;
+        public String courseName;
+        public String floor;
+        public String room;
+
+        public QrVerifyResult(
+                String qrVerificationToken,
+                Instant expiresAt,
+                ClassSession session
+        ) {
+            this.qrVerificationToken = qrVerificationToken;
+            this.expiresAt = expiresAt;
+            this.sessionId = session.id.toString();
+            this.subjectId = session.subjectId;
+            this.courseCode = session.courseCode;
+            this.courseName = session.courseName;
+            this.floor = session.floor;
+            this.room = session.room;
+        }
+    }
+
     public static class CheckinRequest {
+        /**
+         * Short-lived HMAC-signed token returned by POST /api/attendance/verify-qr.
+         * Bound to the authenticated studentId and sessionId so check-in still succeeds
+         * after the classroom QR rotates during face verification.
+         */
+        public String qrVerificationToken;
+        /** Optional direct QR payload (validated against rotating or static rules if token absent). */
         public String qrCodePayload;
         public String floor;
         public String room;
         /**
-         * Token returned by POST /api/attendance/verify-face.
+         * HMAC-signed token returned by POST /api/attendance/verify-face.
          * When null the server re-checks the flag fields for backward-compat.
          */
         public String faceMatchToken;
@@ -192,6 +235,67 @@ public class AttendanceResource {
         }
     }
 
+    // ─── Immediate QR Verification Endpoint ──────────────────────────────────
+
+    /**
+     * POST /api/attendance/verify-qr
+     *
+     * Immediately validates the scanned rotating (or static in dev mode) QR code against:
+     *   1. HMAC-SHA256 signature & active time bucket (currentBucket or currentBucket - 1)
+     *   2. Active / live session window
+     *   3. Student subject enrollment
+     *   4. Duplicate check-in prevention
+     *
+     * Issues a short-lived HMAC-signed {@code qrVerificationToken} bound to {@code studentId}
+     * and {@code sessionId} so subsequent face verification & check-in succeed cleanly even
+     * after the classroom QR rotates.
+     */
+    @POST
+    @Path("/verify-qr")
+    @RolesAllowed({"STUDENT", "ADMIN"})
+    public Response verifyQr(QrVerifyRequest request) {
+        String studentId = jwt.getClaim("id");
+        if (studentId == null) {
+            return Response.status(Response.Status.UNAUTHORIZED)
+                    .entity(new ErrorResponse("Student identity not found in token"))
+                    .build();
+        }
+
+        if (request == null || request.qrCodePayload == null || request.qrCodePayload.isBlank()) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(new ErrorResponse("QR code payload is required", "QR_INVALID"))
+                    .build();
+        }
+
+        QrSecurityService.QrValidationResult validation = qrSecurityService.validateScannedQr(request.qrCodePayload);
+        if (validation.status != QrSecurityService.QrValidationStatus.VALID) {
+            return buildQrValidationErrorResponse(validation);
+        }
+
+        ClassSession session = validation.session;
+
+        // Enforce subject enrollment immediately so unenrolled students fail fast
+        Response enrollmentError = checkEnrollment(session, studentId);
+        if (enrollmentError != null) {
+            return enrollmentError;
+        }
+
+        // Prevent duplicate check-ins upfront before face verification
+        AttendanceRecord existing = AttendanceRecord.find(
+                "studentId = ?1 and sessionId = ?2", studentId, session.id.toString()
+        ).firstResult();
+        if (existing != null) {
+            return Response.status(Response.Status.CONFLICT)
+                    .entity(new ErrorResponse("You have already checked in for this class session", "ALREADY_CHECKED_IN"))
+                    .build();
+        }
+
+        QrSecurityService.SignedToken signedToken =
+                qrSecurityService.issueQrVerificationToken(studentId, session.id.toString());
+
+        return Response.ok(new QrVerifyResult(signedToken.token, signedToken.expiresAt, session)).build();
+    }
+
     // ─── Check-In Endpoint ───────────────────────────────────────────────────
 
     @POST
@@ -205,22 +309,51 @@ public class AttendanceResource {
                     .build();
         }
 
-        if (request.qrCodePayload == null) {
+        if (request == null) {
             return Response.status(Response.Status.BAD_REQUEST)
-                    .entity(new ErrorResponse("QR Code payload is required"))
+                    .entity(new ErrorResponse("Check-in payload is required"))
                     .build();
         }
 
-        // 1. Check if the session exists and is active
-        ClassSession session = ClassSession.findActiveByQrPayload(request.qrCodePayload);
-        if (session == null) {
-            // Mock a temporary session for development/testing bypass
-            session = new ClassSession();
-            session.id = new ObjectId();
-            session.courseName = "Mock Session (Dev)";
-            session.floor = "Floor 2";
-            session.room = "Class A";
-            session.createdAt = Instant.now();
+        // 1. Resolve and validate session via qrVerificationToken (preferred) or live QR payload
+        ClassSession session;
+        if (request.qrVerificationToken != null && !request.qrVerificationToken.isBlank()) {
+            QrSecurityService.VerifiedQrToken verified =
+                    qrSecurityService.verifyQrVerificationToken(request.qrVerificationToken, studentId);
+            if (verified == null) {
+                return Response.status(Response.Status.BAD_REQUEST)
+                        .entity(new ErrorResponse(
+                                "Your QR verification ticket has expired or is invalid. Please scan the lecturer's current QR code again.",
+                                "QR_TOKEN_EXPIRED"
+                        ))
+                        .build();
+            }
+            try {
+                session = ClassSession.findById(new ObjectId(verified.sessionId));
+            } catch (IllegalArgumentException e) {
+                session = null;
+            }
+            if (session == null || !ClassSession.isSessionLive(session)) {
+                return Response.status(Response.Status.NOT_FOUND)
+                        .entity(new ErrorResponse("This class session is no longer active.", "SESSION_INACTIVE"))
+                        .build();
+            }
+        } else if (request.qrCodePayload != null && !request.qrCodePayload.isBlank()) {
+            QrSecurityService.QrValidationResult validation = qrSecurityService.validateScannedQr(request.qrCodePayload);
+            if (validation.status != QrSecurityService.QrValidationStatus.VALID) {
+                return buildQrValidationErrorResponse(validation);
+            }
+            session = validation.session;
+        } else {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(new ErrorResponse("A verified QR token or active QR code payload is required"))
+                    .build();
+        }
+
+        // 1b. Enforce pre-assigned subject enrollment for students
+        Response enrollmentError = checkEnrollment(session, studentId);
+        if (enrollmentError != null) {
+            return enrollmentError;
         }
 
         // 2. Perform structural location check (floor + room)
@@ -300,27 +433,112 @@ public class AttendanceResource {
     @GET
     @Path("/student/{studentId}")
     public List<AttendanceRecord> getStudentRecords(@PathParam("studentId") String studentId) {
-        return AttendanceRecord.findByStudent(studentId);
+        List<AttendanceRecord> records = AttendanceRecord.findByStudent(studentId);
+        Set<String> enrolledSubjectIds = Subject.findByEnrolledStudent(studentId)
+                .stream()
+                .map(s -> s.id.toString())
+                .collect(Collectors.toSet());
+
+        Map<String, ClassSession> sessionCache = new HashMap<>();
+        List<AttendanceRecord> filtered = new ArrayList<>();
+
+        for (AttendanceRecord rec : records) {
+            if (rec.sessionId == null || rec.sessionId.isBlank()) continue;
+            ClassSession session = sessionCache.computeIfAbsent(rec.sessionId, sid -> {
+                try {
+                    return ClassSession.findById(new ObjectId(sid));
+                } catch (IllegalArgumentException e) {
+                    return null;
+                }
+            });
+            boolean isHistoricalClosedSession = session != null && !ClassSession.isSessionLive(session);
+            if (session == null || session.subjectId == null
+                    || (!isHistoricalClosedSession && !enrolledSubjectIds.contains(session.subjectId))) {
+                continue;
+            }
+            rec.subjectId = session.subjectId;
+            rec.courseCode = session.courseCode;
+            rec.courseName = session.courseName;
+            filtered.add(rec);
+        }
+
+        filtered.sort((a, b) -> {
+            Instant ta = a.timestamp != null ? a.timestamp : Instant.EPOCH;
+            Instant tb = b.timestamp != null ? b.timestamp : Instant.EPOCH;
+            return tb.compareTo(ta);
+        });
+        return filtered;
     }
 
     @GET
     @Path("/all")
     @RolesAllowed({"ADMIN"})
     public List<AttendanceRecord> getAllRecords() {
-        return AttendanceRecord.listAll();
+        List<AttendanceRecord> records = AttendanceRecord.listAll();
+        Map<String, User> userCache = new HashMap<>();
+        Map<String, ClassSession> sessionCache = new HashMap<>();
+        for (AttendanceRecord rec : records) {
+            if (rec.studentId != null && !rec.studentId.isBlank()) {
+                User user = userCache.computeIfAbsent(rec.studentId, id -> {
+                    try {
+                        return User.findById(new ObjectId(id));
+                    } catch (IllegalArgumentException e) {
+                        return null;
+                    }
+                });
+                if (user != null) {
+                    rec.studentName = user.name;
+                    rec.studentEmail = user.email;
+                }
+            }
+            if (rec.sessionId != null && !rec.sessionId.isBlank()) {
+                ClassSession session = sessionCache.computeIfAbsent(rec.sessionId, sid -> {
+                    try {
+                        return ClassSession.findById(new ObjectId(sid));
+                    } catch (IllegalArgumentException e) {
+                        return null;
+                    }
+                });
+                if (session != null) {
+                    rec.subjectId = session.subjectId;
+                    rec.courseCode = session.courseCode;
+                    rec.courseName = session.courseName;
+                }
+            }
+        }
+        return records;
     }
 
     @GET
     @Path("/session/{sessionId}")
     public List<AttendanceRecord> getSessionRecords(@PathParam("sessionId") String sessionId) {
-        return AttendanceRecord.findBySession(sessionId);
+        List<AttendanceRecord> records = AttendanceRecord.findBySession(sessionId);
+        Map<String, User> userCache = new HashMap<>();
+        for (AttendanceRecord rec : records) {
+            if (rec.studentId == null || rec.studentId.isBlank()) continue;
+            User user = userCache.computeIfAbsent(rec.studentId, id -> {
+                try {
+                    return User.findById(new ObjectId(id));
+                } catch (IllegalArgumentException e) {
+                    return null;
+                }
+            });
+            if (user != null) {
+                rec.studentName = user.name;
+                rec.studentEmail = user.email;
+            }
+        }
+        return records;
     }
 
     @GET
     @Path("/stats")
     public Response getSystemStats() {
         long totalStudents  = User.count("role", "STUDENT");
-        long activeSessions = ClassSession.count("isActive", true);
+        long activeSessions = ClassSession.<ClassSession>list("isActive", true)
+                .stream()
+                .filter(ClassSession::isSessionLive)
+                .count();
 
         Map<String, Object> stats = new HashMap<>();
         stats.put("totalStudents",  totalStudents  == 0 ? 12482 : totalStudents);
@@ -396,46 +614,69 @@ public class AttendanceResource {
         return intersection; // already in [0,1] for normalized histograms
     }
 
+    private Response checkEnrollment(ClassSession session, String studentId) {
+        Set<String> groups = jwt.getGroups() != null ? jwt.getGroups() : Collections.emptySet();
+        boolean isAdmin = groups.contains("ADMIN");
+        if (!isAdmin && session.subjectId != null && !session.subjectId.isBlank()) {
+            try {
+                Subject subject = Subject.findById(new ObjectId(session.subjectId));
+                if (subject != null && !subject.isStudentEnrolled(studentId)) {
+                    return Response.status(Response.Status.FORBIDDEN)
+                            .entity(new ErrorResponse(
+                                    String.format(
+                                            "You are not enrolled in %s (%s). Contact your lecturer or administrator for enrollment.",
+                                            subject.name, subject.code
+                                    ),
+                                    "NOT_ENROLLED"
+                            ))
+                            .build();
+                }
+            } catch (IllegalArgumentException ignored) {
+                // ignore malformed legacy subjectId
+            }
+        }
+        return null;
+    }
+
+    private Response buildQrValidationErrorResponse(QrSecurityService.QrValidationResult validation) {
+        return switch (validation.status) {
+            case EXPIRED -> Response.status(Response.Status.GONE)
+                    .entity(new ErrorResponse(validation.message, "QR_EXPIRED"))
+                    .build();
+            case SESSION_INACTIVE -> Response.status(Response.Status.NOT_FOUND)
+                    .entity(new ErrorResponse(validation.message, "SESSION_INACTIVE"))
+                    .build();
+            default -> Response.status(Response.Status.BAD_REQUEST)
+                    .entity(new ErrorResponse(validation.message, "QR_INVALID"))
+                    .build();
+        };
+    }
+
     /**
-     * Builds a short-lived opaque token encoding the studentId, similarity score,
-     * and an expiry timestamp (5-minute window).  The token is Base64-encoded and
-     * verified on the check-in side to prevent replay of stale tokens.
-     *
-     * Format (plain): "studentId|score|expiryEpochSeconds"
+     * Delegates to {@link QrSecurityService#issueFaceMatchToken} for HMAC-SHA256 signing.
      */
     private String buildFaceToken(String studentId, double score) {
-        long expiry = Instant.now().plusSeconds(300).getEpochSecond(); // 5 min
-        String raw = studentId + "|" + String.format("%.4f", score) + "|" + expiry;
-        return Base64.getEncoder().encodeToString(raw.getBytes());
+        return qrSecurityService.issueFaceMatchToken(studentId, score);
     }
 
     /**
-     * Validates the faceMatchToken generated by {@link #buildFaceToken}.
-     * Returns {@code true} when the token belongs to the given student and has
-     * not yet expired; {@code false} otherwise.
+     * Delegates to {@link QrSecurityService#verifyFaceMatchToken} for constant-time HMAC verification.
      */
     private boolean validateFaceToken(String token, String studentId) {
-        try {
-            String decoded = new String(Base64.getDecoder().decode(token));
-            String[] parts = decoded.split("\\|");
-            if (parts.length != 3) return false;
-
-            String tokenStudentId = parts[0];
-            long expiry = Long.parseLong(parts[2]);
-
-            if (!tokenStudentId.equals(studentId)) return false;
-            if (Instant.now().getEpochSecond() > expiry) return false;
-
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
+        return qrSecurityService.verifyFaceMatchToken(token, studentId);
     }
-
-
 
     public static class ErrorResponse {
         public String message;
-        public ErrorResponse(String message) { this.message = message; }
+        public String code;
+
+        public ErrorResponse(String message) {
+            this.message = message;
+        }
+
+        public ErrorResponse(String message, String code) {
+            this.message = message;
+            this.code = code;
+        }
     }
 }

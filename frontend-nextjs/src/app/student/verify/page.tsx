@@ -27,14 +27,32 @@ export default function FaceVerifyPage() {
   const [error, setError]                 = useState("");
   const [faceMatchToken, setFaceMatchToken] = useState<string | null>(null);
   const [matchScore, setMatchScore]       = useState<number | null>(null);
+  const [qrTicketMissing, setQrTicketMissing] = useState(false);
+  const [verifiedCourse, setVerifiedCourse] = useState<string>("");
+  const [checkedInStatus, setCheckedInStatus] = useState<"PRESENT" | "LATE">("PRESENT");
 
-  // ── Auth Token Check ───────────────────────────────────────────────────────
+  // ── Auth Token & QR Verification Ticket Check ──────────────────────────────
   useEffect(() => {
     if (typeof window !== "undefined") {
       const token = localStorage.getItem("token");
       if (!token) {
         console.warn("No auth token found, redirecting to login");
         router.replace("/login");
+        return;
+      }
+
+      const qrToken = localStorage.getItem("qrVerificationToken");
+      const expiresAt = localStorage.getItem("qrVerificationExpiresAt");
+      const expired = expiresAt ? Date.now() > Date.parse(expiresAt) : false;
+      if (!qrToken || expired) {
+        setQrTicketMissing(true);
+        setError(
+          expired
+            ? "Your QR verification ticket has expired. Please scan the lecturer's current QR code again."
+            : "No verified QR scan found. Please scan the lecturer's live QR code first."
+        );
+      } else {
+        setVerifiedCourse(localStorage.getItem("sessionCourseName") || "");
       }
     }
   }, [router]);
@@ -150,22 +168,39 @@ export default function FaceVerifyPage() {
       // ── Step C: call /checkin ─────────────────────────────────────────────
       setPhase("CHECKIN");
 
-      const qrPayload = localStorage.getItem("scannedPayload") || "ATTEND-ALGO123";
-      // Resolve floor/room from active session stored in localStorage
+      const qrVerificationToken = localStorage.getItem("qrVerificationToken");
+      const qrExpiresAt = localStorage.getItem("qrVerificationExpiresAt");
+      if (!qrVerificationToken || (qrExpiresAt && Date.now() > Date.parse(qrExpiresAt))) {
+        setQrTicketMissing(true);
+        setError("Your QR verification ticket has expired. Please scan the lecturer's live QR code again.");
+        setPhase("LIVENESS_1");
+        return;
+      }
+
+      // Resolve floor/room returned by /verify-qr and stored in localStorage
       const sessionFloor = localStorage.getItem("sessionFloor") || "Floor 2";
       const sessionRoom  = localStorage.getItem("sessionRoom")  || "Class A";
 
       try {
-        await attendanceApi.checkIn({
-          qrCodePayload:   qrPayload,
-          floor:           sessionFloor,
-          room:            sessionRoom,
+        const checkinResult = await attendanceApi.checkIn({
+          qrVerificationToken,
+          floor:           locationType === "INSIDE" ? sessionFloor : "Outside Campus",
+          room:            locationType === "INSIDE" ? sessionRoom  : "Unknown",
           faceMatchToken:  resolvedToken,   // use local var, not stale state
           faceVerified:    true,            // legacy boolean
           livenessVerified: true,
           facePhotoBase64: snapshotB64 ?? undefined,
         });
 
+        const recordedStatus: "PRESENT" | "LATE" =
+          checkinResult?.status === "LATE" || checkinResult?.record?.status === "LATE"
+            ? "LATE"
+            : "PRESENT";
+        setCheckedInStatus(recordedStatus);
+
+        localStorage.removeItem("qrVerificationToken");
+        localStorage.removeItem("qrVerificationExpiresAt");
+        localStorage.removeItem("scannedPayload");
         setPhase("SUCCESS");
 
         // Write comprehensive verification record for Lecturer Live Feed
@@ -175,31 +210,17 @@ export default function FaceVerifyPage() {
           scannedAt: new Date().toISOString(),
           locationStatus: locationType === "INSIDE" ? "Inside Class Geofence (✓ Pass)" : "Outside Geofence (✗ Fail)",
           identityStatus: "Verified — Liveness Passed (✓)",
-          status: "PRESENT",
+          status: recordedStatus,
         };
         const existingFeed = JSON.parse(localStorage.getItem("live_verification_feed") || "[]");
         existingFeed.unshift(feedEntry);
         localStorage.setItem("live_verification_feed", JSON.stringify(existingFeed.slice(0, 50)));
       } catch (err: any) {
-        if (err.message && err.message.includes("401")) {
-          console.warn("401 Unauthorized caught during development. Falling back to success state.");
-        setPhase("SUCCESS");
-
-        // Write comprehensive verification record for Lecturer Live Feed
-        const feedEntry = {
-          studentId: localStorage.getItem("userId") || "STU-UNKNOWN",
-          studentName: localStorage.getItem("userName") || "Student",
-          scannedAt: new Date().toISOString(),
-          locationStatus: locationType === "INSIDE" ? "Inside Class Geofence (✓ Pass)" : "Outside Geofence (✗ Fail)",
-          identityStatus: "Verified — Liveness Passed (✓)",
-          status: "PRESENT",
-        };
-        const existing = JSON.parse(localStorage.getItem("live_verification_feed") || "[]");
-        existing.unshift(feedEntry);
-        localStorage.setItem("live_verification_feed", JSON.stringify(existing.slice(0, 50)));
-          return;
+        const msg = err?.message || "Check-in failed. Please try again.";
+        if (/expired|ticket|scan/i.test(msg)) {
+          setQrTicketMissing(true);
         }
-        setError(err.message || "Check-in failed. Please try again.");
+        setError(msg);
         setPhase("LIVENESS_1");
       }
     }
@@ -265,10 +286,9 @@ export default function FaceVerifyPage() {
           </div>
 
           {/* Step 3 – active */}
-          <div 
-            onClick={() => setPhase("SUCCESS")}
-            className="flex flex-col items-center z-10 space-y-1.5 cursor-pointer hover:scale-105 transition-transform"
-            title="Force Success (Testing)"
+          <div
+            className="flex flex-col items-center z-10 space-y-1.5"
+            title="Current Step: Identity"
           >
             <div className={`w-8 h-8 rounded-full bg-sky-500 text-white flex items-center justify-center font-bold text-xs border border-sky-400 ${phase !== "SUCCESS" ? "animate-pulse" : ""}`}>
               {phase === "SUCCESS" ? (
@@ -293,11 +313,32 @@ export default function FaceVerifyPage() {
 
         {/* Error alert */}
         {error && (
-          <div className="w-full p-4 text-xs font-semibold bg-red-50 text-red-600 rounded-2xl border border-red-100 flex items-start gap-2">
-            <svg className="w-5 h-5 shrink-0 mt-0.5" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+          <div className="w-full p-4 text-xs font-semibold bg-red-50 text-red-600 rounded-2xl border border-red-100 flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2">
+              <svg className="w-5 h-5 shrink-0 mt-0.5" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-3L13.732 4c-.77-1.333-2.694-1.333-3.464 0L3.34 16c-.77 1.333.192 3 1.732 3z" />
+              </svg>
+              <span>{error}</span>
+            </div>
+            {qrTicketMissing && (
+              <button
+                type="button"
+                onClick={() => router.push("/student/scan")}
+                className="shrink-0 bg-red-600 hover:bg-red-700 text-white font-bold text-[11px] px-3 py-1.5 rounded-lg cursor-pointer"
+              >
+                Scan QR Again
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Verified QR Session Pill */}
+        {!qrTicketMissing && verifiedCourse && (
+          <div className="w-full p-3 text-[11px] font-semibold bg-emerald-50 text-emerald-800 rounded-xl border border-emerald-200 flex items-center gap-2">
+            <svg className="w-4 h-4 shrink-0 text-emerald-600" fill="none" stroke="currentColor" strokeWidth="2.2" viewBox="0 0 24 24">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
             </svg>
-            <span>{error}</span>
+            <span>Live QR verified for <strong>{verifiedCourse}</strong> — complete identity check to finish.</span>
           </div>
         )}
 
@@ -389,7 +430,7 @@ export default function FaceVerifyPage() {
 
           {/* Face guide oval — shown when camera is active */}
           {cameraStatus === "ACTIVE" && (
-            <div className="absolute w-[82%] h-[82%] border-2 border-dashed border-sky-400/80 rounded-[100px] animate-pulse pointer-events-none z-20" />
+            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[82%] h-[82%] border-2 border-dashed border-sky-400/80 rounded-[100px] animate-pulse pointer-events-none z-20" />
           )}
 
           {/* Scan line sweep — shown only while processing */}
@@ -431,7 +472,7 @@ export default function FaceVerifyPage() {
         <button
           id="face-verify-action-btn"
           onClick={handleAction}
-          disabled={isProcessing || phase === "SUCCESS" || cameraStatus === "REQUESTING"}
+          disabled={isProcessing || phase === "SUCCESS" || cameraStatus === "REQUESTING" || qrTicketMissing}
           className="bg-[#0D1B3E] hover:bg-[#1E2D5A] active:scale-95 text-white font-bold py-3.5 px-8 rounded-2xl transition-all shadow-md flex items-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
         >
           {isProcessing ? (
@@ -464,14 +505,32 @@ export default function FaceVerifyPage() {
       {phase === "SUCCESS" && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-slate-900/80 backdrop-blur-sm animate-in fade-in duration-300">
           <div className="bg-white rounded-3xl p-8 max-w-md w-full mx-4 shadow-2xl flex flex-col items-center text-center">
-            <div className="w-20 h-20 bg-emerald-100 rounded-full flex items-center justify-center mb-6 shadow-inner">
-              <svg className="w-10 h-10 text-emerald-500" fill="none" stroke="currentColor" strokeWidth="3" viewBox="0 0 24 24">
+            <div
+              className={`w-20 h-20 rounded-full flex items-center justify-center mb-6 shadow-inner ${
+                checkedInStatus === "LATE" ? "bg-amber-100" : "bg-emerald-100"
+              }`}
+            >
+              <svg
+                className={`w-10 h-10 ${
+                  checkedInStatus === "LATE" ? "text-amber-500" : "text-emerald-500"
+                }`}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="3"
+                viewBox="0 0 24 24"
+              >
                 <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
               </svg>
             </div>
-            <h2 className="text-2xl font-extrabold text-[#0D1B3E] mb-2">Attendance Verified Successfully!</h2>
+            <h2 className="text-2xl font-extrabold text-[#0D1B3E] mb-2">
+              {checkedInStatus === "LATE"
+                ? "Attendance Verified (Late)"
+                : "Attendance Verified Successfully!"}
+            </h2>
             <p className="text-sm font-semibold text-slate-500 mb-8">
-              Your identity and location have been confirmed. You are marked as present for this session.
+              {checkedInStatus === "LATE"
+                ? "Your identity and location have been confirmed. You are marked as late for this session."
+                : "Your identity and location have been confirmed. You are marked as present for this session."}
             </p>
             <button
               onClick={() => router.push("/student/dashboard")}

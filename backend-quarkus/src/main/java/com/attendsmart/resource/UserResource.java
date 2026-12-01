@@ -1,6 +1,7 @@
 package com.attendsmart.resource;
 
 import com.attendsmart.model.User;
+import com.attendsmart.service.ClassCohortService;
 import jakarta.annotation.security.RolesAllowed;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.*;
@@ -10,6 +11,8 @@ import org.bson.types.ObjectId;
 import org.eclipse.microprofile.jwt.JsonWebToken;
 
 import java.util.List;
+import java.util.Map;
+import java.util.regex.Pattern;
 
 @Path("/api/users")
 @Produces(MediaType.APPLICATION_JSON)
@@ -18,6 +21,9 @@ public class UserResource {
 
     @Inject
     JsonWebToken jwt;
+
+    @Inject
+    ClassCohortService classCohortService;
 
     /**
      * GET /api/users/me
@@ -44,6 +50,7 @@ public class UserResource {
             }
             // Never return the password hash
             user.passwordHash = null;
+            classCohortService.enrichUserCohortMetadata(user);
             return Response.ok(user).build();
         } catch (IllegalArgumentException e) {
             return Response.status(Response.Status.BAD_REQUEST)
@@ -60,8 +67,11 @@ public class UserResource {
     @RolesAllowed("ADMIN")
     public List<User> getAllUsers() {
         List<User> users = User.listAll();
-        // Strip password hashes before sending
-        users.forEach(u -> u.passwordHash = null);
+        // Strip password hashes and enrich cohort metadata before sending
+        users.forEach(u -> {
+            u.passwordHash = null;
+            classCohortService.enrichUserCohortMetadata(u);
+        });
         return users;
     }
 
@@ -81,6 +91,7 @@ public class UserResource {
                         .build();
             }
             user.passwordHash = null;
+            classCohortService.enrichUserCohortMetadata(user);
             return Response.ok(user).build();
         } catch (IllegalArgumentException e) {
             return Response.status(Response.Status.BAD_REQUEST)
@@ -90,8 +101,25 @@ public class UserResource {
     }
 
     /**
+     * PUT /api/users/me/class
+     * Disabled for self-service: class cohort changes are restricted strictly to ADMIN via PUT /api/users/{id}.
+     */
+    @PUT
+    @Path("/me/class")
+    @RolesAllowed({"STUDENT", "LECTURER", "ADMIN"})
+    public Response updateMyClass(UpdateClassRequest request) {
+        return Response.status(Response.Status.FORBIDDEN)
+                .entity(new ErrorResponse(
+                        "Class cohort changes are restricted to system administrators. "
+                                + "Your class assignment is read-only; contact an administrator for changes."
+                ))
+                .build();
+    }
+
+    /**
      * PUT /api/users/{id}
-     * Updates a user's name and/or role. Admin only.
+     * Updates a user's name, role, and/or classCode (batches 24 & 25 only). Admin only.
+     * Automatically syncs active-period subject enrollments when a student's classCode is updated.
      */
     @PUT
     @Path("/{id}")
@@ -106,13 +134,33 @@ public class UserResource {
             }
 
             if (request.name != null && !request.name.isBlank()) {
-                user.name = request.name;
+                user.name = request.name.trim();
             }
             if (request.role != null && !request.role.isBlank()) {
-                user.role = request.role;
+                user.role = request.role.trim().toUpperCase();
             }
+
+            String previousClassCode = user.classCode;
+            boolean classUpdated = false;
+            if (request.classCode != null && !request.classCode.isBlank()) {
+                String classError = classCohortService.validateClassCode(request.classCode);
+                if (classError != null) {
+                    return Response.status(Response.Status.BAD_REQUEST)
+                            .entity(new ErrorResponse(classError))
+                            .build();
+                }
+                user.classCode = classCohortService.parseClassCode(request.classCode).normalizedCode;
+                classUpdated = true;
+            }
+
             user.update();
+
+            if (classUpdated && "STUDENT".equalsIgnoreCase(user.role)) {
+                classCohortService.reassignStudentClassAndSync(user, previousClassCode);
+            }
+
             user.passwordHash = null;
+            classCohortService.enrichUserCohortMetadata(user);
             return Response.ok(user).build();
         } catch (IllegalArgumentException e) {
             return Response.status(Response.Status.BAD_REQUEST)
@@ -144,9 +192,136 @@ public class UserResource {
         }
     }
 
+    private static final Pattern EMAIL_PATTERN =
+            Pattern.compile("^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$");
+
+    /**
+     * POST /api/users/me/password
+     * Authenticated password update endpoint (used when mustChangePassword is true
+     * or for voluntary password rotation). Never logs passwords.
+     */
+    @POST
+    @Path("/me/password")
+    @RolesAllowed({"STUDENT", "LECTURER", "ADMIN"})
+    public Response changeMyPassword(ChangePasswordRequest request) {
+        String userId = jwt.getClaim("id");
+        if (userId == null) {
+            return Response.status(Response.Status.UNAUTHORIZED)
+                    .entity(new ErrorResponse("Identity not found in token"))
+                    .build();
+        }
+
+        if (request == null || request.currentPassword == null || request.newPassword == null
+                || request.currentPassword.isBlank() || request.newPassword.isBlank()) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(new ErrorResponse("Current password and new password are required"))
+                    .build();
+        }
+
+        if (request.newPassword.length() < 8) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(new ErrorResponse("New password must be at least 8 characters long"))
+                    .build();
+        }
+
+        if (request.newPassword.equals(request.currentPassword)) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(new ErrorResponse("New password must be different from your current password"))
+                    .build();
+        }
+
+        try {
+            User user = User.findById(new ObjectId(userId));
+            if (user == null) {
+                return Response.status(Response.Status.NOT_FOUND)
+                        .entity(new ErrorResponse("User not found"))
+                        .build();
+            }
+
+            String currentHash = AuthResource.hashPassword(request.currentPassword);
+            if (!currentHash.equals(user.passwordHash)) {
+                return Response.status(Response.Status.UNAUTHORIZED)
+                        .entity(new ErrorResponse("Current password is incorrect"))
+                        .build();
+            }
+
+            user.passwordHash = AuthResource.hashPassword(request.newPassword);
+            user.mustChangePassword = false;
+            user.update();
+
+            user.passwordHash = null;
+            classCohortService.enrichUserCohortMetadata(user);
+            return Response.ok(user).build();
+        } catch (IllegalArgumentException e) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(new ErrorResponse("Invalid user ID format"))
+                    .build();
+        }
+    }
+
+    /**
+     * POST /api/users/lecturers
+     * Admin-only lecturer provisioning endpoint. Creates a LECTURER account with
+     * an initial temporary password and sets mustChangePassword = true.
+     */
+    @POST
+    @Path("/lecturers")
+    @RolesAllowed("ADMIN")
+    public Response provisionLecturer(ProvisionLecturerRequest request) {
+        if (request == null || request.name == null || request.name.trim().length() < 2) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(new ErrorResponse("Lecturer full name (at least 2 characters) is required"))
+                    .build();
+        }
+        if (request.email == null || !EMAIL_PATTERN.matcher(request.email.trim().toLowerCase()).matches()) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(new ErrorResponse("A valid lecturer email address is required"))
+                    .build();
+        }
+        if (request.temporaryPassword == null || request.temporaryPassword.length() < 8) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(new ErrorResponse("Initial temporary password must be at least 8 characters"))
+                    .build();
+        }
+
+        String normalizedEmail = request.email.trim().toLowerCase();
+        if (User.findByEmail(normalizedEmail) != null) {
+            return Response.status(Response.Status.CONFLICT)
+                    .entity(new ErrorResponse("An account with that email already exists"))
+                    .build();
+        }
+
+        User lecturer = new User();
+        lecturer.name = request.name.trim();
+        lecturer.email = normalizedEmail;
+        lecturer.passwordHash = AuthResource.hashPassword(request.temporaryPassword);
+        lecturer.role = "LECTURER";
+        lecturer.mustChangePassword = true;
+        lecturer.persist();
+
+        lecturer.passwordHash = null;
+        return Response.status(Response.Status.CREATED).entity(lecturer).build();
+    }
+
+    public static class ChangePasswordRequest {
+        public String currentPassword;
+        public String newPassword;
+    }
+
+    public static class ProvisionLecturerRequest {
+        public String name;
+        public String email;
+        public String temporaryPassword;
+    }
+
+    public static class UpdateClassRequest {
+        public String classCode;
+    }
+
     public static class UpdateUserRequest {
         public String name;
         public String role;
+        public String classCode;
     }
 
     public static class ErrorResponse {

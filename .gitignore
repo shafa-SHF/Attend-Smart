@@ -1,19 +1,40 @@
-# Node
+# Dependencies & build artifacts
 node_modules/
 .next/
-
-# Java
+out/
+build/
+coverage/
 target/
+*.tsbuildinfo
+next-env.d.ts
 
-# IDE
-.vscode/
+# Local bundled Node runtime
+node-v20.11.1-win-x64/
 
-# Logs
+# Environment & secret files (never commit real credentials)
+.env
+.env.*
+!.env.example
+**/application-local.properties
+**/application-prod.properties
+backend-quarkus/fix_mongo.ps1
+*.key
+*.p12
+*.jks
+*.keystore
+privateKey.pem
+
+# Logs & temporary outputs
 *.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+frontend-nextjs/npm-out.txt
 
-# OS
+# IDE & OS
+.vscode/
+.idea/
+*.iml
 .DS_Store
 Thumbs.db
-
-# Local Node download
-node-v20.11.1-win-x64/
