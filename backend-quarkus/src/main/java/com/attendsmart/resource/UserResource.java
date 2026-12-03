@@ -303,6 +303,44 @@ public class UserResource {
         return Response.status(Response.Status.CREATED).entity(lecturer).build();
     }
 
+    /**
+     * POST /api/users/{id}/reset-password
+     * Admin-only password reset endpoint. Issues a fresh temporary password (min 8 chars)
+     * and sets mustChangePassword = true so the lecturer/user sets a new personal password on next login.
+     */
+    @POST
+    @Path("/{id}/reset-password")
+    @RolesAllowed("ADMIN")
+    public Response resetUserPassword(@PathParam("id") String id, ResetPasswordRequest request) {
+        if (request == null || request.temporaryPassword == null || request.temporaryPassword.length() < 8) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(new ErrorResponse("Temporary password must be at least 8 characters"))
+                    .build();
+        }
+        try {
+            User user = User.findById(new ObjectId(id));
+            if (user == null) {
+                return Response.status(Response.Status.NOT_FOUND)
+                        .entity(new ErrorResponse("User not found"))
+                        .build();
+            }
+            user.passwordHash = AuthResource.hashPassword(request.temporaryPassword);
+            user.mustChangePassword = true;
+            user.update();
+            user.passwordHash = null;
+            classCohortService.enrichUserCohortMetadata(user);
+            return Response.ok(user).build();
+        } catch (IllegalArgumentException e) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(new ErrorResponse("Invalid user ID format"))
+                    .build();
+        }
+    }
+
+    public static class ResetPasswordRequest {
+        public String temporaryPassword;
+    }
+
     public static class ChangePasswordRequest {
         public String currentPassword;
         public String newPassword;

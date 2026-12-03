@@ -3,6 +3,18 @@ import type { Subject } from "@/lib/api";
 export const ACTIVE_ACADEMIC_PERIOD = "2026/2027 Gasal";
 export const NEXT_QUEUED_PERIOD = "2026/2027 Genap";
 
+/** Strictly Batch 2024 (TI24*) only — Batch 2025 and Batch 2026 are excluded. */
+export const SUPPORTED_BATCH_YEARS = [2024] as const;
+export type SupportedBatchYear = (typeof SUPPORTED_BATCH_YEARS)[number];
+
+export type Batch2024FilterValue = "ALL" | "TI24T" | "TI24I";
+
+export const BATCH_FILTER_OPTIONS: { value: Batch2024FilterValue; label: string }[] = [
+  { value: "ALL", label: "All Batch 2024 Cohorts (TI24T & TI24I)" },
+  { value: "TI24T", label: "TI24T · Batch 2024 (Regular T · Sem 5)" },
+  { value: "TI24I", label: "TI24I · Batch 2024 (Int'l I · Sem 5)" },
+];
+
 export type TermStatus = "ACTIVE" | "QUEUED_AFTER_GASAL" | "ARCHIVED";
 
 export const ACADEMIC_PERIODS: {
@@ -18,8 +30,14 @@ export const ACADEMIC_PERIODS: {
     termStatus: "ACTIVE",
   },
   {
+    value: "2026/2027 Genap",
+    label: "2026/2027 Genap (Even · Queued After Gasal)",
+    termType: "EVEN",
+    termStatus: "QUEUED_AFTER_GASAL",
+  },
+  {
     value: "2025/2026 Genap",
-    label: "2025/2026 Genap (Even · Queued After Gasal)",
+    label: "2025/2026 Genap (Even · Staged / Reference)",
     termType: "EVEN",
     termStatus: "QUEUED_AFTER_GASAL",
   },
@@ -30,6 +48,23 @@ export const ACADEMIC_PERIODS: {
     termStatus: "ARCHIVED",
   },
 ];
+
+export const ADMIN_ASSIGNABLE_TERMS = ACADEMIC_PERIODS.filter(
+  (p) => p.value === ACTIVE_ACADEMIC_PERIOD || p.value === NEXT_QUEUED_PERIOD
+);
+
+export function formatOfferingBadge(
+  batchCode: string,
+  batchYear?: number | null,
+  termType?: "ODD" | "EVEN" | null,
+  semesterNumber?: number | null
+): string {
+  const details = parseClassDetails(batchCode);
+  const year = batchYear ?? details?.batchYear;
+  const parity = termType === "EVEN" ? "Even" : "Odd";
+  const sem = semesterNumber ? ` · Sem ${semesterNumber}` : "";
+  return `${batchCode}${year ? ` · Batch ${year}` : ""}${sem} · ${parity}`;
+}
 
 export function getTermStatus(period?: string | null): TermStatus {
   if (!period || period.trim().toLowerCase() === ACTIVE_ACADEMIC_PERIOD.toLowerCase()) {
@@ -44,17 +79,16 @@ export function getTermStatus(period?: string | null): TermStatus {
 export interface ClassCohortOption {
   code: string;
   program: string;
-  batch: "24" | "25";
-  batchYear: 2024 | 2025;
-  currentSemester: 5 | 3;
+  batch: "24";
+  batchYear: 2024;
+  currentSemester: 5;
   section: string;
   label: string;
 }
 
 /**
- * Supported student class cohorts — strictly Informatics Engineering (TI) batches
- * 24 (2024 -> Semester 5 in 2026/2027 Gasal) and 25 (2025 -> Semester 3 in 2026/2027 Gasal).
- * Non-TI programs (SI, TK, DS) and batch 26 (2026) are intentionally excluded.
+ * Supported student class cohorts — strictly Informatics Engineering (TI) Batch 2024
+ * (2024 -> Semester 5 in 2026/2027 Gasal). Batch 2025 and Batch 2026 are excluded.
  */
 export const SUPPORTED_CLASS_OPTIONS: ClassCohortOption[] = [
   {
@@ -75,31 +109,13 @@ export const SUPPORTED_CLASS_OPTIONS: ClassCohortOption[] = [
     section: "I",
     label: "TI24I — Teknik Informatika · Batch 2024 · Semester 5 (Int'l I)",
   },
-  {
-    code: "TI25T",
-    program: "Teknik Informatika",
-    batch: "25",
-    batchYear: 2025,
-    currentSemester: 3,
-    section: "T",
-    label: "TI25T — Teknik Informatika · Batch 2025 · Semester 3 (Regular T)",
-  },
-  {
-    code: "TI25I",
-    program: "Teknik Informatika",
-    batch: "25",
-    batchYear: 2025,
-    currentSemester: 3,
-    section: "I",
-    label: "TI25I — Teknik Informatika · Batch 2025 · Semester 3 (Int'l I)",
-  },
 ];
 
 export interface ParsedClassDetails {
   code: string;
   programCode: string;
   programName: string;
-  batchShort: "24" | "25";
+  batchShort: "24";
   batchYear: number;
   section: string;
   semester: number | null;
@@ -107,15 +123,15 @@ export interface ParsedClassDetails {
 }
 
 /**
- * Computes a student's semester number for a TI batch 24/25 class code in an academic period
- * (e.g. "2026/2027 Gasal": Batch 24 -> Semester 5, Batch 25 -> Semester 3).
+ * Computes a student's semester number for a TI Batch 2024 (TI24*) class code in an academic period
+ * (e.g. "2026/2027 Gasal": Batch 24 -> Semester 5).
  */
 export function computeSemesterForPeriod(
   classCode?: string | null,
   academicPeriod: string = ACTIVE_ACADEMIC_PERIOD
 ): number | null {
   if (!classCode) return null;
-  const classMatch = classCode.trim().toUpperCase().match(/^(TI)(24|25)([A-Z])$/);
+  const classMatch = classCode.trim().toUpperCase().match(/^(TI)(24)([A-Z])$/);
   if (!classMatch) return null;
   const entryYear = 2000 + Number(classMatch[2]);
 
@@ -133,19 +149,45 @@ export function parseClassDetails(
 ): ParsedClassDetails | null {
   if (!classCode) return null;
   const norm = classCode.trim().toUpperCase();
-  const match = norm.match(/^(TI)(24|25)([A-Z])$/);
+  const match = norm.match(/^(TI)(24)([A-Z])$/);
   if (!match) return null;
   const [, prog, yr, sec] = match;
   return {
     code: norm,
     programCode: prog,
     programName: "Teknik Informatika",
-    batchShort: yr as "24" | "25",
+    batchShort: yr as "24",
     batchYear: 2000 + Number(yr),
     section: sec,
     semester: computeSemesterForPeriod(norm, academicPeriod),
     academicPeriod,
   };
+}
+
+export function normalizeUniversityId(raw?: string | null): string {
+  return (raw || "").trim().toUpperCase().replace(/\s+/g, "");
+}
+
+/**
+ * Validates that a university ID belongs strictly to Batch 2024 (e.g. 20240040001 or TI24T-001).
+ * Rejects non-2024 batches (2023, 2025, 2026, TI25*, TI26*) with a clear error message.
+ */
+export function validateBatch2024UniversityId(raw?: string | null): string | null {
+  const norm = normalizeUniversityId(raw);
+  if (!norm) {
+    return "University ID is required (must be a Batch 2024 ID, e.g., 20240040001).";
+  }
+  const yearMatch = norm.match(/^(20\d{2})\d{4,8}$/);
+  if (yearMatch && yearMatch[1] !== "2024") {
+    return `University ID '${raw?.trim()}' belongs to Batch ${yearMatch[1]}. Only Batch 2024 student IDs (starting with 2024, e.g., 20240040001) are accepted.`;
+  }
+  if (/^TI(?!24)\d{2}[A-Z0-9-]*$/.test(norm)) {
+    return `University ID '${raw?.trim()}' is not a Batch 2024 ID. Only Batch 2024 student IDs (starting with 2024 or TI24) are accepted.`;
+  }
+  if (!/^(2024\d{4,8}|TI24[A-Z]?-?\d{3,6})$/.test(norm)) {
+    return `Invalid Batch 2024 University ID '${raw?.trim()}'. Enter a valid Batch 2024 student ID starting with 2024 (e.g., 20240040001).`;
+  }
+  return null;
 }
 
 export function formatClassBadge(

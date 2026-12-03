@@ -443,53 +443,49 @@ export default function QRScanPage() {
 
   // ── Render ────────────────────────────────────────────────────────────────
   return (
-    <div className="w-full max-w-7xl mx-auto flex flex-col items-center justify-start min-h-screen px-4 md:px-8 py-6 space-y-6 bg-slate-900 text-white select-none overflow-y-auto pb-12">
+    <div className="w-full min-h-screen bg-slate-900 text-white select-none overflow-y-auto">
+      <div className="w-full max-w-6xl mx-auto flex flex-col items-center justify-start px-4 sm:px-6 lg:px-8 py-4 space-y-4 pb-12">
 
       {/* Toast popup */}
       {toast && (
         <div
           role="alert"
           id="qr-toast"
-          className="fixed top-6 left-1/2 -translate-x-1/2 z-[100] max-w-md w-[90%] bg-red-600 text-white text-sm font-bold px-5 py-4 rounded-2xl shadow-2xl border border-red-400 text-center"
+          className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] max-w-md w-[90%] bg-red-600 text-white text-xs font-bold px-4 py-3 rounded-2xl shadow-2xl border border-red-400 text-center"
         >
           {toast}
         </div>
       )}
 
-      {/* Header Container (Sticky) */}
-      <div className="bg-[#0D1B3E] border-b border-slate-800 z-20 sticky top-0 rounded-2xl px-6 w-full shadow-lg">
-        {/* Top Navigation Bar */}
-        <div className="pt-6 w-full mx-auto">
-          <button
-            onClick={() => {
-              stopCamera(); // ensure camera stops before leaving
-              router.push("/student/dashboard");
-            }}
-            className="flex items-center gap-2 text-sm font-extrabold text-sky-400 hover:text-sky-300 transition-all cursor-pointer w-fit uppercase tracking-wider p-2 -ml-2"
-          >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="3" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5" />
-            </svg>
-            Dashboard
-          </button>
-        </div>
+      {/* Compact Sticky Header + 3-Step Progress Bar */}
+      <div className="bg-[#0D1B3E] border border-slate-800 z-20 sticky top-2 rounded-2xl px-4 sm:px-6 py-3 w-full shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <button
+          onClick={() => {
+            stopCamera(); // ensure camera stops before leaving
+            router.push("/student/dashboard");
+          }}
+          className="flex items-center gap-1.5 text-xs font-extrabold text-sky-400 hover:text-sky-300 transition-all cursor-pointer w-fit uppercase tracking-wider shrink-0"
+        >
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="3" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5" />
+          </svg>
+          Dashboard
+        </button>
 
-        {/* 3-Step Progress Bar */}
-        <div className="w-full px-4 mb-4">
-          <div className="py-6 w-full mx-auto flex items-center justify-between relative mt-4">
-
-          {/* Connecting lines */}
-          <div className="absolute left-[15%] right-[15%] top-1/2 -translate-y-1/2 h-[2px] bg-slate-700 z-0">
+        {/* Compact 3-Step Progress Bar */}
+        <div className="flex-1 max-w-md w-full mx-auto sm:mx-0 sm:ml-auto flex items-center justify-between relative px-2">
+          {/* Connecting line */}
+          <div className="absolute left-[14%] right-[14%] top-3.5 h-[2px] bg-slate-700 z-0">
             <div className={`h-[2px] bg-sky-500 transition-all duration-500 ${scanState === "SUCCESS" ? "w-full" : "w-[50%]"}`} />
           </div>
 
           {/* Step 1: QR Scan */}
-          <div 
+          <div
             onClick={() => router.push("/student/scan")}
-            className="flex flex-col items-center z-10 space-y-1.5 cursor-pointer hover:scale-105 transition-transform"
+            className="flex flex-col items-center z-10 space-y-1 cursor-pointer"
             title="Current Step"
           >
-            <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs border transition-all duration-300 ${
+            <div className={`w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs border transition-all duration-300 ${
               scanState === "SUCCESS"
                 ? "bg-sky-500 border-sky-400 text-white"
                 : isScanning
@@ -497,11 +493,11 @@ export default function QRScanPage() {
                   : "bg-sky-500/40 border-sky-700 text-sky-300"
             }`}>
               {scanState === "SUCCESS" ? (
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2.5" viewBox="0 0 24 24">
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2.5" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" d="M4.5 12.75l6 6 9-13.5" />
                 </svg>
               ) : (
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" d="M6.827 6.175A2.31 2.31 0 015.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 00-1.134-.175 2.31 2.31 0 01-1.64-1.055l-.822-1.316a2.192 2.192 0 00-1.736-1.039 48.774 48.774 0 00-5.232 0 2.192 2.192 0 00-1.736 1.039l-.821 1.316z" />
                 </svg>
               )}
@@ -511,15 +507,15 @@ export default function QRScanPage() {
 
           {/* Step 2: Location */}
           <div
-            className="flex flex-col items-center z-10 space-y-1.5"
+            className="flex flex-col items-center z-10 space-y-1"
             title="Step 2: Location (completed after QR verification)"
           >
-            <div className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs border transition-all duration-300 ${
+            <div className={`w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs border transition-all duration-300 ${
               scanState === "SUCCESS"
                 ? "bg-sky-500 border-sky-400 text-white"
                 : "bg-slate-800 border-slate-700 text-slate-500"
             }`}>
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M15 10.5a3 3 0 11-6 0 3 3 0 016 0z" />
                 <path strokeLinecap="round" strokeLinejoin="round" d="M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25s-7.5-4.108-7.5-11.25c0-4.418 3.582-8 8-8s8 3.582 8 8z" />
               </svg>
@@ -527,55 +523,79 @@ export default function QRScanPage() {
             <span className={`text-[10px] font-bold uppercase tracking-wider ${scanState === "SUCCESS" ? "text-sky-400" : "text-slate-500"}`}>Location</span>
           </div>
 
-          {/* Step 3: Identity */}
+          {/* Step 3: Face + 360° Pan */}
           <div
-            className="flex flex-col items-center z-10 space-y-1.5"
-            title="Step 3: Identity (completed after QR verification)"
+            className="flex flex-col items-center z-10 space-y-1"
+            title="Step 3: Face & 360° Surroundings Check"
           >
-            <div className="w-8 h-8 rounded-full bg-slate-800 border border-slate-700 text-slate-500 flex items-center justify-center font-bold text-xs transition-all">
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+            <div className="w-7 h-7 rounded-full bg-slate-800 border border-slate-700 text-slate-500 flex items-center justify-center font-bold text-xs transition-all">
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M15.182 15.182a4.5 4.5 0 01-6.364 0M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
               </svg>
             </div>
             <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Identity</span>
           </div>
         </div>
-        </div>
       </div>
 
       {/* Main Content */}
-      <div className="w-full flex flex-col gap-8 flex-1">
+      <div className="w-full flex flex-col gap-4 flex-1">
 
-        {/* Active Session Info Banner (Enrolled Classes Only) */}
+        {/* Active Session Info Strip (Compact Grid + Explicit QR Auto-Detection Clarification) */}
         {!loadingSession && (
           <div className="w-full space-y-2">
             {activeSessions.length > 0 ? (
-              activeSessions.map((session) => (
-                <div
-                  key={session.id}
-                  className="bg-emerald-900/30 border border-emerald-700/50 rounded-2xl px-6 py-4 flex items-center gap-4"
-                >
-                  <span className="w-3 h-3 rounded-full bg-emerald-400 animate-pulse shrink-0" />
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-emerald-400 uppercase tracking-widest">
-                      Live Enrolled Session
-                    </p>
-                    <p className="text-lg font-extrabold text-white truncate">
-                      {session.courseCode ? `${session.courseCode} · ` : ""}
-                      {session.courseName}
-                    </p>
-                    {(session.floor || session.room) && (
-                      <p className="text-xs text-emerald-200/80 font-medium mt-0.5">
-                        {session.floor} · {session.room}
-                      </p>
-                    )}
-                  </div>
+              <>
+                <div className="flex items-center justify-between gap-2 flex-wrap px-0.5">
+                  <span className="text-[10px] font-extrabold text-emerald-400 uppercase tracking-widest">
+                    Live Enrolled {activeSessions.length === 1 ? "Session" : `Sessions (${activeSessions.length})`}
+                  </span>
+                  <span
+                    id="qr-autodetect-hint"
+                    className="inline-flex items-center gap-1.5 text-[10px] font-bold text-sky-300 bg-sky-500/10 border border-sky-500/25 px-2.5 py-0.5 rounded-full"
+                  >
+                    <svg className="w-3 h-3 shrink-0" fill="none" stroke="currentColor" strokeWidth="2.2" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M11.25 11.25l.041-.02a.75.75 0 011.063.852l-.708 2.836a.75.75 0 001.063.853l.041-.021M21 12a9 9 0 11-18 0 9 9 0 0118 0zm-9-3.75h.008v.008H12V8.25z" />
+                    </svg>
+                    {activeSessions.length > 1
+                      ? "Session auto-detects from QR payload — no need to select a card"
+                      : "Session auto-matches when you scan the lecturer's QR code"}
+                  </span>
                 </div>
-              ))
+
+                <div
+                  className={`grid gap-2.5 ${
+                    activeSessions.length > 1 ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1"
+                  }`}
+                >
+                  {activeSessions.map((session) => (
+                    <div
+                      key={session.id}
+                      className="bg-emerald-950/50 border border-emerald-700/50 rounded-xl px-4 py-2.5 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs sm:text-sm font-extrabold text-white truncate">
+                          {session.courseCode ? `${session.courseCode} · ` : ""}
+                          {session.courseName}
+                        </p>
+                        {(session.floor || session.room) && (
+                          <p className="text-[11px] text-emerald-200/80 font-medium mt-0.5 truncate">
+                            {session.floor} · {session.room}
+                          </p>
+                        )}
+                      </div>
+                      <span className="shrink-0 inline-flex items-center gap-1.5 text-[10px] font-extrabold text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-0.5 rounded-full uppercase tracking-wider">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                        LIVE
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </>
             ) : (
-              <div className="bg-amber-900/30 border border-amber-700/50 rounded-2xl px-6 py-4 flex items-center gap-4">
-                <span className="w-3 h-3 rounded-full bg-amber-400 shrink-0" />
-                <p className="text-sm font-bold text-amber-400">
+              <div className="bg-amber-900/30 border border-amber-700/50 rounded-xl px-4 py-3 flex items-center gap-3">
+                <span className="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0" />
+                <p className="text-xs font-bold text-amber-300">
                   No active sessions found for your enrolled classes. Ask your lecturer to start one first.
                 </p>
               </div>
@@ -583,11 +603,11 @@ export default function QRScanPage() {
           </div>
         )}
 
-        {/* Grid Layout for Camera and Actions */}
-        <div className="w-full grid grid-cols-1 md:grid-cols-2 gap-8 items-start pb-12">
+        {/* Balanced Two-Column Layout for Camera and Actions */}
+        <div className="w-full grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch pb-4">
 
           {/* Left Column: Camera Viewfinder */}
-          <div className="w-full aspect-square rounded-3xl overflow-hidden bg-slate-950 border border-slate-700 shadow-2xl relative">
+          <div className="w-full min-h-[340px] sm:min-h-[380px] md:h-full md:min-h-[380px] rounded-2xl overflow-hidden bg-slate-950 border border-slate-700 shadow-2xl relative">
 
             {/* ── Scanner container ── PERMANENTLY in the DOM ──────────────
                 html5-qrcode injects <video> and <canvas> children into this
@@ -715,65 +735,83 @@ export default function QRScanPage() {
             )}
           </div>
 
-          {/* Right Column: Actions and Instructions */}
-          <div className="flex flex-col gap-6 w-full">
-            {/* Instructions Card */}
-            <div className="w-full bg-white/5 border border-white/10 rounded-2xl p-6 text-left space-y-2">
-              <p className="text-lg font-extrabold text-white">
-                {isScanning ? "Point camera at QR code" : "Ready to scan?"}
-              </p>
-              <p className="text-sm font-medium text-slate-400">
-                {isScanning
-                  ? "Hold the QR code steady in front of the camera. Detection is automatic — no button needed. Ensure you are physically present in the classroom."
-                  : "Press \"Start QR Scan\" to activate the camera, then hold the QR code steady within the frame. Your location will be verified against the active session."}
-              </p>
+          {/* Right Column: Balanced Equal-Height Actions & Instructions Panel */}
+          <div className="flex flex-col justify-between gap-5 w-full h-full bg-white/5 border border-white/10 rounded-2xl p-6 shadow-xl">
+            {/* Top Group: Instructions, Check-in Steps, Camera Selector & Stop Action */}
+            <div className="space-y-4">
+              <div className="text-left space-y-1.5">
+                <p className="text-base font-extrabold text-white">
+                  {isScanning ? "Point camera at QR code" : "Ready to scan?"}
+                </p>
+                <p className="text-xs sm:text-[13px] font-medium text-slate-300 leading-relaxed">
+                  {isScanning
+                    ? "Hold the lecturer's rotating QR code steady inside the frame. The correct class session is auto-detected from the QR payload."
+                    : "Press \"Start QR Scan\" or upload a QR image below. Even when multiple classes are live, scanning automatically detects the matching session from the QR code."}
+                </p>
+              </div>
+
+              {/* Compact 3-Step Check-In Guide */}
+              <div className="bg-slate-950/45 border border-white/5 rounded-xl px-4 py-3 space-y-2">
+                <div className="flex items-center gap-2.5 text-xs text-slate-300">
+                  <span className="w-5 h-5 rounded-full bg-sky-500/20 border border-sky-500/40 text-sky-300 font-extrabold text-[10px] flex items-center justify-center shrink-0">1</span>
+                  <span>Scan the live rotating QR code or upload a QR screenshot.</span>
+                </div>
+                <div className="flex items-center gap-2.5 text-xs text-slate-300">
+                  <span className="w-5 h-5 rounded-full bg-slate-800 border border-slate-700 text-slate-300 font-extrabold text-[10px] flex items-center justify-center shrink-0">2</span>
+                  <span>Classroom location &amp; geofence are validated automatically.</span>
+                </div>
+                <div className="flex items-center gap-2.5 text-xs text-slate-300">
+                  <span className="w-5 h-5 rounded-full bg-slate-800 border border-slate-700 text-slate-300 font-extrabold text-[10px] flex items-center justify-center shrink-0">3</span>
+                  <span>Complete the guided Face + 360° room check to confirm attendance.</span>
+                </div>
+              </div>
+
+              {/* Camera selector — only when more than one camera is available */}
+              {cameras.length > 1 && scanState !== "SUCCESS" && (
+                <div className="w-full bg-slate-950/40 border border-white/10 rounded-xl p-3.5 space-y-1.5">
+                  <label
+                    htmlFor="camera-select"
+                    className="block text-[11px] font-bold text-slate-400 uppercase tracking-wider"
+                  >
+                    Camera
+                  </label>
+                  <select
+                    id="camera-select"
+                    value={selectedCameraId ?? ""}
+                    onChange={handleCameraChange}
+                    className="w-full bg-slate-800 border border-slate-700 text-white text-sm font-semibold rounded-xl px-3.5 py-2.5 cursor-pointer focus:outline-none focus:border-sky-500 transition-colors"
+                  >
+                    {cameras.map((camera) => (
+                      <option key={camera.id} value={camera.id}>
+                        {camera.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              {/* Stop Camera button — visible only while scanning is active */}
+              {isScanning && (
+                <button
+                  id="stop-scan-btn"
+                  onClick={handleStopScan}
+                  className="flex items-center gap-2 text-xs font-bold text-slate-300 hover:text-red-400 transition-colors cursor-pointer w-fit bg-slate-950/40 border border-white/10 hover:border-red-500/40 px-3.5 py-2 rounded-xl"
+                >
+                  <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2.5" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" d="M5.25 7.5A2.25 2.25 0 017.5 5.25h9a2.25 2.25 0 012.25 2.25v9a2.25 2.25 0 01-2.25 2.25h-9a2.25 2.25 0 01-2.25-2.25v-9z" />
+                  </svg>
+                  Stop Scan / Turn Off Camera
+                </button>
+              )}
             </div>
 
-            {/* Camera selector — only when more than one camera is available */}
-            {cameras.length > 1 && scanState !== "SUCCESS" && (
-              <div className="w-full bg-white/5 border border-white/10 rounded-2xl p-4 space-y-2">
-                <label
-                  htmlFor="camera-select"
-                  className="block text-xs font-bold text-slate-400 uppercase tracking-wider"
-                >
-                  Camera
-                </label>
-                <select
-                  id="camera-select"
-                  value={selectedCameraId ?? ""}
-                  onChange={handleCameraChange}
-                  className="w-full bg-slate-800 border border-slate-700 text-white text-sm font-semibold rounded-xl px-4 py-3 cursor-pointer focus:outline-none focus:border-sky-500 transition-colors"
-                >
-                  {cameras.map((camera) => (
-                    <option key={camera.id} value={camera.id}>
-                      {camera.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {/* Stop Camera button — visible only while scanning is active */}
-            {isScanning && (
-              <button
-                id="stop-scan-btn"
-                onClick={handleStopScan}
-                className="flex items-center gap-2 text-sm font-bold text-slate-400 hover:text-red-400 transition-colors cursor-pointer w-fit"
-              >
-                <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2.5" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M5.25 7.5A2.25 2.25 0 017.5 5.25h9a2.25 2.25 0 012.25 2.25v9a2.25 2.25 0 01-2.25 2.25h-9a2.25 2.25 0 01-2.25-2.25v-9z" />
-                </svg>
-                Stop Scan / Turn Off Camera
-              </button>
-            )}
-
-            {/* Upload QR Image — fallback for students without a working webcam */}
+            {/* Bottom Group: Upload QR Image fallback pinned cleanly to bottom edge */}
             {scanState !== "SUCCESS" && (
-              <div className="w-full">
-                <div className="relative flex py-4 items-center">
-                  <div className="flex-grow border-t border-slate-700" />
-                  <span className="flex-shrink mx-4 text-xs font-bold text-slate-500 uppercase tracking-wider">Or</span>
-                  <div className="flex-grow border-t border-slate-700" />
+              <div className="w-full pt-1">
+                <div className="relative flex pb-3 items-center">
+                  <div className="flex-grow border-t border-slate-700/80" />
+                  <span className="flex-shrink mx-4 text-[11px] font-bold text-slate-500 uppercase tracking-wider">Or</span>
+                  <div className="flex-grow border-t border-slate-700/80" />
                 </div>
 
                 <button
@@ -781,7 +819,7 @@ export default function QRScanPage() {
                   type="button"
                   onClick={openFilePicker}
                   disabled={uploading}
-                  className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-400 font-bold text-sm py-4 px-6 rounded-2xl transition-all shadow-sm flex items-center justify-center gap-3 cursor-pointer w-full mt-2 disabled:opacity-60 disabled:cursor-wait"
+                  className="bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-400 font-bold text-sm py-3.5 px-5 rounded-2xl transition-all shadow-sm flex items-center justify-center gap-3 cursor-pointer w-full disabled:opacity-60 disabled:cursor-wait"
                 >
                   {uploading ? (
                     <svg className="animate-spin w-5 h-5" fill="none" viewBox="0 0 24 24">
@@ -795,7 +833,7 @@ export default function QRScanPage() {
                   )}
                   {uploading ? "Reading QR image…" : "Upload QR Image"}
                 </button>
-                <p className="text-xs font-medium text-slate-500 text-center mt-3">
+                <p className="text-xs font-medium text-slate-400 text-center mt-2.5">
                   No working webcam? Upload a screenshot or photo of the lecturer&apos;s QR code.
                 </p>
               </div>
@@ -812,6 +850,7 @@ export default function QRScanPage() {
             />
           </div>
         </div>
+      </div>
       </div>
     </div>
   );

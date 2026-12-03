@@ -38,6 +38,7 @@ export default function ProfileMenu({ dark = false }: { dark?: boolean }) {
     localStorage.clear();
     document.cookie = "attendsmart_token=; path=/; max-age=0";
     document.cookie = "attendsmart_role=; path=/; max-age=0";
+    document.cookie = "attendsmart_must_change_password=; path=/; max-age=0";
     router.push("/login");
   };
 
@@ -50,22 +51,22 @@ export default function ProfileMenu({ dark = false }: { dark?: boolean }) {
         <button
           id="profile-menu-button"
           onClick={() => setOpen((p) => !p)}
-          className={`flex items-center gap-3 focus:outline-none pl-1.5 pr-3 py-1.5 rounded-2xl transition-all cursor-pointer ${
-            dark ? "hover:bg-slate-800" : "hover:bg-slate-50"
+          className={`flex items-center gap-2.5 focus:outline-none pl-1 pr-2.5 py-1 rounded-xl transition-all cursor-pointer ${
+            dark ? "hover:bg-slate-800" : "hover:bg-slate-100"
           }`}
           aria-haspopup="true"
           aria-expanded={open}
         >
           <div
-            className={`w-10 h-10 rounded-full flex items-center justify-center font-extrabold text-xs shadow-inner uppercase shrink-0 ${
+            className={`w-9 h-9 rounded-full flex items-center justify-center font-extrabold text-xs shadow-inner uppercase shrink-0 ${
               dark ? "bg-amber-500/20 border border-amber-500/40 text-amber-400" : "bg-[#0D1B3E] text-white"
             }`}
           >
             {initials}
           </div>
-          <div className="hidden sm:flex flex-col items-start leading-none">
+          <div className="hidden sm:flex flex-col items-start leading-tight">
             <span className={`text-xs font-bold truncate max-w-[120px] ${dark ? "text-white" : "text-[#0D1B3E]"}`}>{name}</span>
-            <span className={`text-[10px] font-bold uppercase tracking-wider mt-1 ${dark ? "text-amber-400" : "text-slate-400"}`}>
+            <span className={`text-[10px] font-bold uppercase tracking-wider mt-0.5 ${dark ? "text-amber-400" : "text-slate-400"}`}>
               {role.toLowerCase()}
             </span>
           </div>

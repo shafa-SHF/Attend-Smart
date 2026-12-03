@@ -46,12 +46,22 @@ export interface AuthPayload {
   id: string;
   name: string;
   email: string;
+  universityId?: string | null;
   role: string;
   classCode?: string | null;
   batchYear?: number | null;
   currentSemester?: number | null;
   activeAcademicPeriod?: string | null;
   mustChangePassword?: boolean;
+}
+
+export interface Batch2024StudentDirectoryItem {
+  universityId: string;
+  name: string;
+  email: string;
+  classCode: string;
+  batchYear: number;
+  demoSeeded: boolean;
 }
 
 export const authApi = {
@@ -62,14 +72,26 @@ export const authApi = {
     }),
 
   /**
-   * Open student self-registration. The backend always assigns role=STUDENT
-   * and auto-enrolls the student in active-period subjects for their batch 24/25 classCode.
+   * Open student self-registration. Strictly enforces Batch 2024 University ID + TI24* class cohort,
+   * hashes the password on the server, and auto-enrolls active 2026/2027 Gasal subjects.
    */
-  register: (name: string, email: string, password: string, classCode: string) =>
+  register: (
+    name: string,
+    email: string,
+    password: string,
+    classCode: string,
+    universityId: string
+  ) =>
     request<AuthPayload>("/api/auth/register", {
       method: "POST",
-      body: JSON.stringify({ name, email, password, classCode }),
+      body: JSON.stringify({ name, email, password, classCode, universityId }),
     }),
+
+  /**
+   * Non-sensitive Batch 2024 student directory for the /login Mock Biometric / Autofill ID picker.
+   */
+  batch2024Students: () =>
+    request<Batch2024StudentDirectoryItem[]>("/api/auth/batch2024-students"),
 };
 
 // ─── Users ───────────────────────────────────────────────────────────────────
@@ -78,6 +100,7 @@ export interface UserProfile {
   id: string;
   name: string;
   email: string;
+  universityId?: string | null;
   role: string;
   classCode?: string | null;
   batchYear?: number | null;
@@ -115,9 +138,35 @@ export const usersApi = {
       method: "POST",
       body: JSON.stringify(data),
     }),
+  resetPassword: (id: string, temporaryPassword: string) =>
+    request<UserProfile>(`/api/users/${id}/reset-password`, {
+      method: "POST",
+      body: JSON.stringify({ temporaryPassword }),
+    }),
 };
 
-// ─── Subjects & Enrollments ───────────────────────────────────────────────────
+// ─── Subjects, Offerings & Enrollments ────────────────────────────────────────
+
+export interface ClassOffering {
+  id: string;
+  lecturerId: string;
+  subjectId: string;
+  subjectCode: string;
+  subjectName: string;
+  batchCode: string;
+  batchYear: 2024;
+  semesterNumber?: number | null;
+  academicTerm: string;
+  termType?: "ODD" | "EVEN" | null;
+  isCurrentTerm: boolean;
+  defaultFloor?: string;
+  defaultRoom?: string;
+  schedule?: string;
+  dayOfWeek?: string;
+  startTime?: string;
+  endTime?: string;
+  timezone?: string;
+}
 
 export interface Subject {
   id: string;
@@ -130,11 +179,18 @@ export interface Subject {
   defaultRoom: string;
   schedule: string;
   academicPeriod?: string;
+  academicTerm?: string;
   semester?: number | null;
+  semesterNumber?: number | null;
   activePeriod?: boolean;
+  isCurrentTerm?: boolean;
   termType?: "ODD" | "EVEN" | null;
   termStatus?: "ACTIVE" | "QUEUED_AFTER_GASAL" | "ARCHIVED" | null;
+  batchCode?: string | null;
+  batchYear?: number | null;
+  batchYears?: number[];
   classCodes?: string[];
+  offerings?: ClassOffering[];
   dayOfWeek?: string;
   startTime?: string;
   endTime?: string;
@@ -142,11 +198,45 @@ export interface Subject {
   enrolledStudentIds: string[];
 }
 
+export interface SubjectListFilters {
+  period?: string;
+  academicTerm?: string;
+  batchYear?: 2024;
+  batchCode?: string;
+  currentTermOnly?: boolean;
+}
+
 export const subjectsApi = {
-  list: (period?: string) =>
-    request<Subject[]>(
-      period ? `/api/subjects?period=${encodeURIComponent(period)}` : "/api/subjects"
-    ),
+  list: (periodOrFilters?: string | SubjectListFilters) => {
+    const params = new URLSearchParams();
+    if (typeof periodOrFilters === "string") {
+      if (periodOrFilters) params.set("period", periodOrFilters);
+    } else if (periodOrFilters) {
+      if (periodOrFilters.period) params.set("period", periodOrFilters.period);
+      if (periodOrFilters.academicTerm) params.set("academicTerm", periodOrFilters.academicTerm);
+      if (periodOrFilters.batchYear) params.set("batchYear", String(periodOrFilters.batchYear));
+      if (periodOrFilters.batchCode) params.set("batchCode", periodOrFilters.batchCode);
+      if (periodOrFilters.currentTermOnly) params.set("currentTermOnly", "true");
+    }
+    const qs = params.toString();
+    return request<Subject[]>(qs ? `/api/subjects?${qs}` : "/api/subjects");
+  },
+  listOfferings: (filters?: {
+    academicTerm?: string;
+    batchYear?: 2024;
+    currentTermOnly?: boolean;
+  }) => {
+    const params = new URLSearchParams();
+    if (filters?.academicTerm) params.set("academicTerm", filters.academicTerm);
+    if (filters?.batchYear) params.set("batchYear", String(filters.batchYear));
+    if (filters?.currentTermOnly !== undefined) {
+      params.set("currentTermOnly", String(filters.currentTermOnly));
+    }
+    const qs = params.toString();
+    return request<ClassOffering[]>(
+      qs ? `/api/subjects/offerings?${qs}` : "/api/subjects/offerings"
+    );
+  },
   getById: (id: string) => request<Subject>(`/api/subjects/${id}`),
   listStudents: () => request<UserProfile[]>("/api/subjects/students"),
   create: (data: {
@@ -156,6 +246,11 @@ export const subjectsApi = {
     defaultFloor?: string;
     defaultRoom?: string;
     schedule?: string;
+    academicTerm?: string;
+    academicPeriod?: string;
+    semesterNumber?: number;
+    batchCodes?: string[];
+    classCodes?: string[];
     enrolledStudentIds?: string[];
   }) =>
     request<Subject>("/api/subjects", {
@@ -170,6 +265,10 @@ export const subjectsApi = {
       defaultFloor?: string;
       defaultRoom?: string;
       schedule?: string;
+      academicTerm?: string;
+      semesterNumber?: number;
+      batchCodes?: string[];
+      classCodes?: string[];
     }
   ) =>
     request<Subject>(`/api/subjects/${subjectId}`, {
@@ -248,6 +347,8 @@ export interface AttendanceRecord {
   verificationMethods: string[];
   location?: string;
   facePhotoBase64?: string;
+  surroundingsVerified?: boolean;
+  surroundingsSnapshotsBase64?: string[];
 }
 
 export interface SystemStats {
@@ -303,7 +404,9 @@ export const attendanceApi = {
     faceMatchToken?: string | null;
     faceVerified: boolean;
     livenessVerified: boolean;
+    surroundingsVerified?: boolean;
     facePhotoBase64?: string;
+    surroundingsSnapshotsBase64?: string[];
   }) =>
     request<{ status: string; distanceMeters: number; record: AttendanceRecord }>(
       "/api/attendance/checkin",

@@ -7,7 +7,8 @@ const PROGRAM_LABELS: Record<string, string> = {
   TI: "Teknik Informatika",
 };
 
-const CLASS_ORDER = ["TI24T", "TI24I", "TI25T", "TI25I"];
+const CLASS_ORDER = ["TI24T", "TI24I"];
+const ACTIVE_BATCH_2024_REGEX = /^TI24[A-Z]$/;
 
 export interface ClassGroup {
   classCode: string;
@@ -29,7 +30,7 @@ export function getClassSubtitle(classCode: string): string {
       : track
       ? ` (${track})`
       : "";
-  const semLabel = year === "24" ? " · Sem 5" : year === "25" ? " · Sem 3" : "";
+  const semLabel = year === "24" ? " · Sem 5" : "";
   return `${program}${trackLabel} · Batch 20${year}${semLabel}`;
 }
 
@@ -37,7 +38,12 @@ export function groupStudentsByClass(students: UserProfile[]): ClassGroup[] {
   const buckets = new Map<string, UserProfile[]>();
 
   students.forEach((st) => {
-    const code = st.classCode?.trim().toUpperCase() || "UNASSIGNED";
+    const rawCode = st.classCode?.trim().toUpperCase();
+    // Strictly focus active class lists on Batch 2024 (TI24*) cohorts; hide Batch 2025 & 2026
+    if (rawCode && !ACTIVE_BATCH_2024_REGEX.test(rawCode)) {
+      return;
+    }
+    const code = rawCode || "UNASSIGNED";
     const list = buckets.get(code) || [];
     list.push(st);
     buckets.set(code, list);
@@ -217,7 +223,7 @@ export default function ClassRosterSelector({
         type="text"
         value={search}
         onChange={(e) => setSearch(e.target.value)}
-        placeholder="Filter by TI class (e.g. TI24T, TI24I, TI25T, TI25I) or student name…"
+        placeholder="Filter by Batch 2024 TI class (TI24T, TI24I) or student name…"
         aria-label="Filter classes or students"
         className={`w-full rounded-xl px-3.5 py-2 text-xs font-semibold focus:outline-none transition-colors ${
           dark

@@ -1,5 +1,6 @@
 package com.attendsmart.resource;
 
+import com.attendsmart.model.ClassOffering;
 import com.attendsmart.model.Subject;
 import com.attendsmart.model.User;
 import com.attendsmart.service.ClassCohortService;
@@ -33,7 +34,10 @@ public class SubjectResource {
         public String defaultRoom;
         public String schedule;
         public String academicPeriod;
+        public String academicTerm;
+        public Integer semesterNumber;
         public List<String> classCodes;
+        public List<String> batchCodes;
         public List<String> enrolledStudentIds;
     }
 
@@ -47,6 +51,11 @@ public class SubjectResource {
         public String defaultFloor;
         public String defaultRoom;
         public String schedule;
+        public String academicPeriod;
+        public String academicTerm;
+        public Integer semesterNumber;
+        public List<String> classCodes;
+        public List<String> batchCodes;
     }
 
     public static class StudentOption {
@@ -74,30 +83,53 @@ public class SubjectResource {
 
     /**
      * GET /api/subjects
-     * Role-filtered subject list with optional academic period filter (`?period=2026/2027 Gasal` or `ALL`):
-     * - ADMIN: all subjects (optionally filtered by period)
-     * - LECTURER: subjects assigned to the logged-in lecturer
-     * - STUDENT: defaults to enrolled subjects in the active period (2026/2027 Gasal); when querying
-     *   a past semester (e.g. 2025/2026 Genap or 2025/2026 Gasal), returns subjects linked to the
-     *   student's class cohort (or explicit enrollment) for that semester.
+     * Role-filtered subject list with optional filters:
+     * - `period` / `academicTerm` (e.g. `2026/2027 Gasal`, `2025/2026 Genap`, `ALL`)
+     * - `batchYear` (strictly `2024` or `2025`; rejects `2026` or others with 400)
+     * - `batchCode` (strictly TI batch 24/25 e.g. `TI24T`, `TI25T`, `TI25I`; rejects non-TI/26 with 400)
+     * - `currentTermOnly` (`true` to filter strictly to `isCurrentTerm = true`)
      */
     @GET
     @RolesAllowed({"STUDENT", "LECTURER", "ADMIN"})
-    public List<Subject> listSubjects(@QueryParam("period") String period) {
+    public Response listSubjects(
+            @QueryParam("period") String period,
+            @QueryParam("academicTerm") String academicTerm,
+            @QueryParam("batchYear") Integer batchYear,
+            @QueryParam("batchCode") String batchCode,
+            @QueryParam("currentTermOnly") Boolean currentTermOnly
+    ) {
+        if (batchYear != null && !classCohortService.isSupportedBatchYear(batchYear)) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(new ErrorResponse("Only Batch 2024 (TI24*) is currently active. Batch 2025 and Batch 2026 are excluded."))
+                    .build();
+        }
+        String normalizedBatchCode = null;
+        if (batchCode != null && !batchCode.isBlank()) {
+            String err = classCohortService.validateClassCode(batchCode);
+            if (err != null) {
+                return Response.status(Response.Status.BAD_REQUEST)
+                        .entity(new ErrorResponse(err))
+                        .build();
+            }
+            normalizedBatchCode = classCohortService.parseClassCode(batchCode).normalizedCode;
+        }
+
         String userId = jwt.getClaim("id");
         Set<String> groups = jwt.getGroups() != null ? jwt.getGroups() : Collections.emptySet();
-        String requestedPeriod = period != null ? period.trim() : "";
+        String rawPeriod = (period != null && !period.isBlank())
+                ? period.trim()
+                : (academicTerm != null ? academicTerm.trim() : "");
         String activePeriod = classCohortService.getActivePeriod();
 
         List<Subject> subjects;
         if (groups.contains("ADMIN")) {
             List<Subject> all = Subject.listAll(Sort.ascending("code"));
-            subjects = filterByPeriod(all, requestedPeriod);
+            subjects = filterByPeriod(all, rawPeriod);
         } else if (groups.contains("LECTURER")) {
             List<Subject> assigned = userId != null
                     ? Subject.list("lecturerId", Sort.ascending("code"), userId)
                     : Collections.emptyList();
-            subjects = filterByPeriod(assigned, requestedPeriod);
+            subjects = filterByPeriod(assigned, rawPeriod);
         } else {
             if (userId == null) {
                 subjects = Collections.emptyList();
@@ -108,14 +140,11 @@ public class SubjectResource {
                 } catch (IllegalArgumentException ignored) {
                 }
 
-                // Ensure active enrollment is synced if the student has a recognized 24/25 classCode
                 if (student != null && classCohortService.parseClassCode(student.classCode) != null) {
                     classCohortService.syncActiveEnrollmentForStudent(student);
                 }
 
-                if (requestedPeriod.isEmpty() || activePeriod.equalsIgnoreCase(requestedPeriod)) {
-                    // Default view: strictly active odd (Gasal) enrolled subjects (2026/2027 Gasal);
-                    // even (Genap) subjects remain staged for after Gasal and are not returned as active.
+                if (rawPeriod.isEmpty() || activePeriod.equalsIgnoreCase(rawPeriod)) {
                     subjects = Subject.<Subject>list("enrolledStudentIds", Sort.ascending("code"), userId)
                             .stream()
                             .filter(s -> {
@@ -126,7 +155,7 @@ public class SubjectResource {
                                         && classCohortService.isOddTerm(s.academicPeriod);
                             })
                             .toList();
-                } else if ("ALL".equalsIgnoreCase(requestedPeriod)) {
+                } else if ("ALL".equalsIgnoreCase(rawPeriod)) {
                     String stuClass = student != null ? student.classCode : null;
                     subjects = Subject.<Subject>listAll(Sort.ascending("code"))
                             .stream()
@@ -134,11 +163,10 @@ public class SubjectResource {
                                     || (stuClass != null && classCohortService.subjectMatchesClass(s, stuClass)))
                             .toList();
                 } else {
-                    // Specific archived semester (e.g. 2025/2026 Genap or 2025/2026 Gasal)
                     String stuClass = student != null ? student.classCode : null;
                     subjects = Subject.<Subject>listAll(Sort.ascending("code"))
                             .stream()
-                            .filter(s -> requestedPeriod.equalsIgnoreCase(s.academicPeriod))
+                            .filter(s -> rawPeriod.equalsIgnoreCase(s.academicPeriod))
                             .filter(s -> s.isStudentEnrolled(userId)
                                     || (stuClass != null && classCohortService.subjectMatchesClass(s, stuClass)))
                             .toList();
@@ -147,22 +175,86 @@ public class SubjectResource {
         }
 
         enrichLecturers(subjects);
-        return subjects;
+
+        if (Boolean.TRUE.equals(currentTermOnly)) {
+            subjects = subjects.stream().filter(s -> s.isCurrentTerm).toList();
+        }
+        if (batchYear != null) {
+            final int targetYear = batchYear;
+            subjects = subjects.stream()
+                    .filter(s -> s.batchYears != null && s.batchYears.contains(targetYear))
+                    .toList();
+        }
+        if (normalizedBatchCode != null) {
+            final String targetCode = normalizedBatchCode;
+            subjects = subjects.stream()
+                    .filter(s -> (s.classCodes != null && s.classCodes.stream().anyMatch(c -> targetCode.equalsIgnoreCase(c)))
+                            || (s.offerings != null && s.offerings.stream().anyMatch(o -> targetCode.equalsIgnoreCase(o.batchCode))))
+                    .toList();
+        }
+
+        return Response.ok(subjects).build();
+    }
+
+    /**
+     * GET /api/subjects/offerings
+     * Returns class_offerings records (Batch 2024 and Batch 2025 only) for the logged-in
+     * Lecturer or Admin, defaulting to `isCurrentTerm = true` when no academicTerm is provided.
+     */
+    @GET
+    @Path("/offerings")
+    @RolesAllowed({"LECTURER", "ADMIN"})
+    public Response listOfferings(
+            @QueryParam("academicTerm") String academicTerm,
+            @QueryParam("batchYear") Integer batchYear,
+            @QueryParam("currentTermOnly") Boolean currentTermOnly
+    ) {
+        if (batchYear != null && !classCohortService.isSupportedBatchYear(batchYear)) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(new ErrorResponse("Only Batch 2024 (TI24*) is currently active. Batch 2025 and Batch 2026 are excluded."))
+                    .build();
+        }
+
+        String userId = jwt.getClaim("id");
+        Set<String> groups = jwt.getGroups() != null ? jwt.getGroups() : Collections.emptySet();
+        List<ClassOffering> offerings = groups.contains("ADMIN")
+                ? ClassOffering.listAll(Sort.ascending("subjectCode"))
+                : (userId != null ? ClassOffering.findByLecturerId(userId) : Collections.emptyList());
+
+        boolean filterCurrentOnly = Boolean.TRUE.equals(currentTermOnly)
+                || (currentTermOnly == null && (academicTerm == null || academicTerm.isBlank()));
+
+        List<ClassOffering> filtered = offerings.stream()
+                .filter(o -> o.batchYear != null && o.batchYear == 2024)
+                .filter(o -> !filterCurrentOnly || o.isCurrentTerm)
+                .filter(o -> academicTerm == null || academicTerm.isBlank()
+                        || "ALL".equalsIgnoreCase(academicTerm.trim())
+                        || academicTerm.trim().equalsIgnoreCase(o.academicTerm))
+                .filter(o -> batchYear == null || batchYear.equals(o.batchYear))
+                .toList();
+
+        return Response.ok(filtered).build();
     }
 
     private List<Subject> filterByPeriod(List<Subject> subjects, String requestedPeriod) {
         if (requestedPeriod == null || requestedPeriod.isBlank() || "ALL".equalsIgnoreCase(requestedPeriod)) {
             return subjects;
         }
+        String activePeriod = classCohortService.getActivePeriod();
         return subjects.stream()
-                .filter(s -> requestedPeriod.equalsIgnoreCase(s.academicPeriod))
+                .filter(s -> {
+                    String effectivePeriod = (s.academicPeriod == null || s.academicPeriod.isBlank())
+                            ? activePeriod
+                            : s.academicPeriod.trim();
+                    return requestedPeriod.equalsIgnoreCase(effectivePeriod);
+                })
                 .toList();
     }
 
     /**
      * GET /api/subjects/students
-     * Returns all registered student accounts so Admin or assigned Lecturers
-     * can manage subject enrollment rosters.
+     * Returns active Batch 2024 (TI24*) student accounts so Admin or assigned Lecturers
+     * can manage subject enrollment rosters without Batch 2025/2026 clutter.
      */
     @GET
     @Path("/students")
@@ -171,6 +263,9 @@ public class SubjectResource {
         List<User> students = User.list("role", Sort.ascending("name"), "STUDENT");
         List<StudentOption> result = new ArrayList<>();
         for (User u : students) {
+            if (u.classCode != null && classCohortService.parseClassCode(u.classCode) == null) {
+                continue;
+            }
             result.add(new StudentOption(u.id.toString(), u.name, u.email, u.role, u.classCode));
         }
         return result;
@@ -253,14 +348,38 @@ public class SubjectResource {
         }
 
         String activePeriod = classCohortService.getActivePeriod();
-        if (request.academicPeriod != null && !request.academicPeriod.isBlank()
-                && !activePeriod.equalsIgnoreCase(request.academicPeriod.trim())) {
+        String requestedTerm = (request.academicTerm != null && !request.academicTerm.isBlank())
+                ? request.academicTerm.trim()
+                : (request.academicPeriod != null && !request.academicPeriod.isBlank()
+                ? request.academicPeriod.trim()
+                : activePeriod);
+
+        if (!classCohortService.isSchedulableTermForCreate(requestedTerm)) {
             return Response.status(Response.Status.FORBIDDEN)
                     .entity(new ErrorResponse(
-                            "New subjects can only be created for the current active academic period ("
-                                    + activePeriod + "). Past and queued terms are read-only."
+                            "New subjects can only be created for the active academic term ("
+                                    + activePeriod + ") or the upcoming queued Even term ("
+                                    + classCohortService.getNextQueuedPeriod() + "). Past terms are read-only."
                     ))
                     .build();
+        }
+
+        List<String> incomingBatchCodes = (request.batchCodes != null && !request.batchCodes.isEmpty())
+                ? request.batchCodes
+                : request.classCodes;
+        List<String> validCodes = new ArrayList<>();
+        if (incomingBatchCodes != null && !incomingBatchCodes.isEmpty()) {
+            for (String code : incomingBatchCodes) {
+                ClassCohortService.ParsedClassCode parsed = classCohortService.parseClassCode(code);
+                if (parsed == null) {
+                    return Response.status(Response.Status.BAD_REQUEST)
+                            .entity(new ErrorResponse(classCohortService.validateClassCode(code)))
+                            .build();
+                }
+                if (!validCodes.contains(parsed.normalizedCode)) {
+                    validCodes.add(parsed.normalizedCode);
+                }
+            }
         }
 
         Subject subject = new Subject();
@@ -272,27 +391,21 @@ public class SubjectResource {
         subject.defaultRoom = request.defaultRoom != null && !request.defaultRoom.isBlank()
                 ? request.defaultRoom.trim() : "Class A";
         subject.schedule = request.schedule != null ? request.schedule.trim() : "";
-        subject.academicPeriod = activePeriod;
-        subject.activePeriod = true;
-        if (request.classCodes != null && !request.classCodes.isEmpty()) {
-            List<String> validCodes = new ArrayList<>();
-            for (String code : request.classCodes) {
-                ClassCohortService.ParsedClassCode parsed = classCohortService.parseClassCode(code);
-                if (parsed == null) {
-                    return Response.status(Response.Status.BAD_REQUEST)
-                            .entity(new ErrorResponse(classCohortService.validateClassCode(code)))
-                            .build();
-                }
-                if (!validCodes.contains(parsed.normalizedCode)) {
-                    validCodes.add(parsed.normalizedCode);
-                }
-            }
-            subject.classCodes = validCodes;
+        subject.academicPeriod = requestedTerm;
+        subject.activePeriod = activePeriod.equalsIgnoreCase(requestedTerm)
+                && classCohortService.isOddTerm(requestedTerm);
+        subject.classCodes = validCodes;
+        if (request.semesterNumber != null && request.semesterNumber > 0) {
+            subject.semester = request.semesterNumber;
+        } else if (!validCodes.isEmpty()) {
+            subject.semester = classCohortService.computeSemesterForPeriod(validCodes.get(0), requestedTerm);
         }
         subject.enrolledStudentIds = sanitizeStudentIds(request.enrolledStudentIds);
         subject.persist();
 
-        if (subject.activePeriod && subject.classCodes != null && !subject.classCodes.isEmpty()) {
+        classCohortService.syncOfferingsForSubject(subject);
+
+        if (subject.activePeriod && !validCodes.isEmpty()) {
             classCohortService.syncAllStudentsForActivePeriod();
             subject = Subject.findById(subject.id);
         }
@@ -356,7 +469,44 @@ public class SubjectResource {
                 subject.schedule = request.schedule.trim();
             }
 
+            List<String> incomingBatchCodes = request.batchCodes != null
+                    ? request.batchCodes
+                    : request.classCodes;
+            boolean cohortsUpdated = false;
+            if (incomingBatchCodes != null) {
+                List<String> validCodes = new ArrayList<>();
+                for (String code : incomingBatchCodes) {
+                    ClassCohortService.ParsedClassCode parsed = classCohortService.parseClassCode(code);
+                    if (parsed == null) {
+                        return Response.status(Response.Status.BAD_REQUEST)
+                                .entity(new ErrorResponse(classCohortService.validateClassCode(code)))
+                                .build();
+                    }
+                    if (!validCodes.contains(parsed.normalizedCode)) {
+                        validCodes.add(parsed.normalizedCode);
+                    }
+                }
+                subject.classCodes = validCodes;
+                cohortsUpdated = true;
+            }
+
+            if (request.semesterNumber != null && request.semesterNumber > 0) {
+                subject.semester = request.semesterNumber;
+            } else if (cohortsUpdated && !subject.classCodes.isEmpty()) {
+                subject.semester = classCohortService.computeSemesterForPeriod(
+                        subject.classCodes.get(0),
+                        subject.academicPeriod
+                );
+            }
+
             subject.update();
+            classCohortService.syncOfferingsForSubject(subject);
+
+            if (cohortsUpdated && classCohortService.isActivePeriodSubject(subject)) {
+                classCohortService.syncAllStudentsForActivePeriod();
+                subject = Subject.findById(subject.id);
+            }
+
             enrichLecturers(Collections.singletonList(subject));
             return Response.ok(subject).build();
         } catch (IllegalArgumentException e) {
@@ -452,10 +602,49 @@ public class SubjectResource {
     }
 
     private void enrichLecturers(List<Subject> subjects) {
+        if (subjects == null || subjects.isEmpty()) {
+            return;
+        }
         Map<String, String> nameCache = new HashMap<>();
+        Map<String, List<ClassOffering>> offeringsBySubject = new HashMap<>();
+        for (ClassOffering off : ClassOffering.<ClassOffering>listAll()) {
+            if (off.subjectId != null) {
+                offeringsBySubject.computeIfAbsent(off.subjectId, k -> new ArrayList<>()).add(off);
+            }
+        }
+
+        // Pre-index student batchYears for demo subjects that have explicit rosters without classCodes
+        Map<String, Integer> studentBatchYearMap = null;
+
         for (Subject s : subjects) {
-            s.termType = classCohortService.getTermType(s.academicPeriod);
-            s.termStatus = classCohortService.classifyTermStatus(s.academicPeriod);
+            List<ClassOffering> subjectOfferings = s.id != null
+                    ? offeringsBySubject.getOrDefault(s.id.toString(), Collections.emptyList())
+                    : Collections.emptyList();
+            classCohortService.populateSubjectOfferingMetadata(s, subjectOfferings);
+
+            if (s.batchYears.isEmpty() && s.enrolledStudentIds != null && !s.enrolledStudentIds.isEmpty()) {
+                if (studentBatchYearMap == null) {
+                    studentBatchYearMap = new HashMap<>();
+                    for (User stu : User.<User>list("role", "STUDENT")) {
+                        ClassCohortService.ParsedClassCode parsed = classCohortService.parseClassCode(stu.classCode);
+                        if (parsed != null && stu.id != null) {
+                            studentBatchYearMap.put(stu.id.toString(), parsed.entryYear);
+                        }
+                    }
+                }
+                LinkedHashSet<Integer> derivedYears = new LinkedHashSet<>();
+                for (String sid : s.enrolledStudentIds) {
+                    Integer yr = studentBatchYearMap.get(sid);
+                    if (yr != null && (yr == 2024 || yr == 2025)) {
+                        derivedYears.add(yr);
+                    }
+                }
+                s.batchYears = new ArrayList<>(derivedYears);
+                if (!s.batchYears.isEmpty() && s.batchYear == null) {
+                    s.batchYear = s.batchYears.get(0);
+                }
+            }
+
             if (s.lecturerId == null || s.lecturerId.isBlank()) continue;
             s.lecturerName = nameCache.computeIfAbsent(s.lecturerId, lid -> {
                 try {

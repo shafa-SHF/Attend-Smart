@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Header from "@/components/Header";
 import { attendanceApi, sessionsApi, subjectsApi } from "@/lib/api";
 import type { AttendanceRecord, ClassSession, Subject } from "@/lib/api";
+import { ACTIVE_ACADEMIC_PERIOD } from "@/lib/classCohorts";
 import { getSessionStatus } from "@/lib/sessionHistory";
 
 interface SubjectSummary {
@@ -13,6 +14,7 @@ interface SubjectSummary {
   lecturerName?: string;
   percent: number;
   attended: number;
+  absent: number;
   total: number;
   color: string;
   textColor: string;
@@ -20,14 +22,23 @@ interface SubjectSummary {
 
 interface SessionHistoryRow {
   id: string;
+  sessionId: string;
+  subjectId: string;
   course: string;
   courseCode?: string;
+  sessionNumber: number;
   date: string;
+  time: string;
+  location?: string;
+  timestampMs: number;
   status: "PRESENT" | "LATE" | "ABSENT";
   method: string;
 }
 
-function getAttendanceColors(percent: number): { color: string; textColor: string } {
+function getAttendanceColors(percent: number, total: number): { color: string; textColor: string } {
+  if (total === 0) {
+    return { color: "bg-slate-300", textColor: "text-slate-400" };
+  }
   if (percent >= 75) {
     return { color: "bg-emerald-500", textColor: "text-emerald-600" };
   }
@@ -37,8 +48,30 @@ function getAttendanceColors(percent: number): { color: string; textColor: strin
   return { color: "bg-red-500", textColor: "text-red-600" };
 }
 
+function formatSessionDateTime(iso?: string): { date: string; time: string; timestampMs: number } {
+  if (!iso) {
+    return { date: "Unknown date", time: "--:--", timestampMs: 0 };
+  }
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) {
+    return { date: "Unknown date", time: "--:--", timestampMs: 0 };
+  }
+  const date = d.toLocaleDateString("en-US", {
+    month: "long",
+    day: "numeric",
+    year: "numeric",
+  });
+  const time = d.toLocaleTimeString("en-US", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+  return { date, time, timestampMs: d.getTime() };
+}
+
 export default function AttendanceRecordsPage() {
-  const [filter, setFilter] = useState<"ALL" | "PRESENT" | "ABSENT">("ALL");
+  const [statusFilter, setStatusFilter] = useState<"ALL" | "PRESENT" | "ABSENT">("ALL");
+  const [subjectFilter, setSubjectFilter] = useState<string>("ALL");
   const [enrolledSubjects, setEnrolledSubjects] = useState<Subject[]>([]);
   const [enrolledSessions, setEnrolledSessions] = useState<ClassSession[]>([]);
   const [dbRecords, setDbRecords] = useState<AttendanceRecord[]>([]);
@@ -52,9 +85,11 @@ export default function AttendanceRecordsPage() {
       setLoading(true);
       try {
         const [subjects, sessions, records] = await Promise.all([
-          subjectsApi.list().catch(() => [] as Subject[]),
+          subjectsApi.list(ACTIVE_ACADEMIC_PERIOD).catch(() => [] as Subject[]),
           sessionsApi.listAll().catch(() => [] as ClassSession[]),
-          studentId ? attendanceApi.byStudent(studentId).catch(() => [] as AttendanceRecord[]) : Promise.resolve([]),
+          studentId
+            ? attendanceApi.byStudent(studentId).catch(() => [] as AttendanceRecord[])
+            : Promise.resolve([]),
         ]);
         setEnrolledSubjects(subjects);
         setEnrolledSessions(sessions);
@@ -75,19 +110,85 @@ export default function AttendanceRecordsPage() {
     return map;
   }, [dbRecords]);
 
-  // Build real subject statistics strictly for the student's enrolled subjects
-  const subjects: SubjectSummary[] = useMemo(() => {
-    return enrolledSubjects.map((subj) => {
-      const subjSessions = enrolledSessions.filter((s) => s.subjectId === subj.id);
-      // Count completed sessions + any live session already checked into
-      const countableSessions = subjSessions.filter(
-        (s) => getSessionStatus(s) !== "LIVE" || recordBySessionId.has(s.id)
-      );
-      const attended = countableSessions.filter((s) => {
-        const rec = recordBySessionId.get(s.id);
-        return rec && (rec.status === "PRESENT" || rec.status === "LATE");
-      }).length;
-      const total = countableSessions.length;
+  // Single source of truth: active-semester enrolled sessions that count toward attendance
+  // (completed/closed sessions + any live session the student has already checked into)
+  const { subjects, dynamicHistory } = useMemo(() => {
+    const subjectById = new Map<string, Subject>();
+    enrolledSubjects.forEach((s) => subjectById.set(s.id, s));
+
+    // Group countable sessions by subjectId
+    const countableBySubject = new Map<string, ClassSession[]>();
+    enrolledSubjects.forEach((s) => countableBySubject.set(s.id, []));
+
+    const seenSessionIds = new Set<string>();
+    enrolledSessions.forEach((session) => {
+      if (!session.subjectId || !subjectById.has(session.subjectId)) return;
+      if (seenSessionIds.has(session.id)) return;
+      seenSessionIds.add(session.id);
+
+      const rec = recordBySessionId.get(session.id);
+      const isLive = getSessionStatus(session) === "LIVE";
+      // Skip currently open live sessions the student hasn't checked into yet
+      if (isLive && !rec) return;
+
+      countableBySubject.get(session.subjectId)?.push(session);
+    });
+
+    const historyRows: SessionHistoryRow[] = [];
+
+    const subjectSummaries: SubjectSummary[] = enrolledSubjects.map((subj) => {
+      const subjSessions = (countableBySubject.get(subj.id) || []).slice().sort((a, b) => {
+        const ta = a.createdAt ? Date.parse(a.createdAt) : 0;
+        const tb = b.createdAt ? Date.parse(b.createdAt) : 0;
+        return ta - tb; // chronological ascending for Session #1, #2, ...
+      });
+
+      let attended = 0;
+
+      subjSessions.forEach((session, idx) => {
+        const rec = recordBySessionId.get(session.id);
+        const status: "PRESENT" | "LATE" | "ABSENT" = rec
+          ? rec.status === "LATE"
+            ? "LATE"
+            : rec.status === "ABSENT"
+            ? "ABSENT"
+            : "PRESENT"
+          : "ABSENT";
+
+        if (status === "PRESENT" || status === "LATE") {
+          attended++;
+        }
+
+        const dateIso = rec?.timestamp || session.createdAt;
+        const { date, time, timestampMs } = formatSessionDateTime(dateIso);
+        const location =
+          rec?.location ||
+          (session.floor && session.room ? `${session.floor} · ${session.room}` : undefined);
+
+        historyRows.push({
+          id: rec?.id || `absent-${session.id}`,
+          sessionId: session.id,
+          subjectId: subj.id,
+          course: subj.name || session.courseName,
+          courseCode: subj.code || session.courseCode,
+          sessionNumber: idx + 1,
+          date,
+          time,
+          location,
+          timestampMs,
+          status,
+          method: rec
+            ? rec.verificationMethods && rec.verificationMethods.length > 0
+              ? rec.verificationMethods.join(" + ")
+              : status === "ABSENT"
+              ? "No check-in"
+              : "Verified"
+            : "No check-in",
+        });
+      });
+
+      const total = subjSessions.length;
+      const absent = Math.max(0, total - attended);
       const percent = total > 0 ? Math.round((attended / total) * 100) : 0;
 
       return {
@@ -96,11 +197,17 @@ export default function AttendanceRecordsPage() {
         code: subj.code,
         lecturerName: subj.lecturerName,
         attended,
+        absent,
         total,
         percent,
-        ...getAttendanceColors(percent),
+        ...getAttendanceColors(percent, total),
       };
     });
+
+    // Sort Recent Sessions strictly newest-first
+    historyRows.sort((a, b) => b.timestampMs - a.timestampMs);
+
+    return { subjects: subjectSummaries, dynamicHistory: historyRows };
   }, [enrolledSubjects, enrolledSessions, recordBySessionId]);
 
   const lowAttendanceSubjects = useMemo(
@@ -108,63 +215,35 @@ export default function AttendanceRecordsPage() {
     [subjects]
   );
 
-  // Build real Recent Sessions strictly from enrolled subjects' sessions
-  const dynamicHistory: SessionHistoryRow[] = useMemo(() => {
-    const rows: SessionHistoryRow[] = [];
-    const enrolledIds = new Set(enrolledSubjects.map((s) => s.id));
+  // Sessions scoped by selected subject first (so status tab counts stay accurate for that subject)
+  const subjectScopedHistory = useMemo(() => {
+    if (subjectFilter === "ALL") return dynamicHistory;
+    return dynamicHistory.filter((h) => h.subjectId === subjectFilter);
+  }, [dynamicHistory, subjectFilter]);
 
-    enrolledSessions
-      .filter((s) => s.subjectId && enrolledIds.has(s.subjectId))
-      .forEach((session) => {
-        const rec = recordBySessionId.get(session.id);
-        const isLive = getSessionStatus(session) === "LIVE";
+  const statusCounts = useMemo(() => {
+    const all = subjectScopedHistory.length;
+    const present = subjectScopedHistory.filter(
+      (h) => h.status === "PRESENT" || h.status === "LATE"
+    ).length;
+    const absent = subjectScopedHistory.filter((h) => h.status === "ABSENT").length;
+    return { all, present, absent };
+  }, [subjectScopedHistory]);
 
-        // Skip open live sessions the student hasn't checked into yet (not absent yet)
-        if (isLive && !rec) return;
+  const filteredHistory = useMemo(() => {
+    return subjectScopedHistory.filter((h) => {
+      if (statusFilter === "PRESENT") return h.status === "PRESENT" || h.status === "LATE";
+      if (statusFilter === "ABSENT") return h.status === "ABSENT";
+      return true;
+    });
+  }, [subjectScopedHistory, statusFilter]);
 
-        const dateIso = rec?.timestamp || session.createdAt;
-        const formattedDate = dateIso
-          ? new Date(dateIso).toLocaleDateString("en-US", {
-              month: "long",
-              day: "numeric",
-              year: "numeric",
-            })
-          : "Unknown date";
-
-        if (rec) {
-          rows.push({
-            id: rec.id || session.id,
-            course: session.courseName,
-            courseCode: session.courseCode,
-            date: formattedDate,
-            status: rec.status === "LATE" ? "LATE" : rec.status === "ABSENT" ? "ABSENT" : "PRESENT",
-            method:
-              rec.verificationMethods && rec.verificationMethods.length > 0
-                ? rec.verificationMethods.join(" + ")
-                : rec.status === "ABSENT"
-                ? "No check-in"
-                : "Verified",
-          });
-        } else {
-          rows.push({
-            id: `absent-${session.id}`,
-            course: session.courseName,
-            courseCode: session.courseCode,
-            date: formattedDate,
-            status: "ABSENT",
-            method: "No check-in",
-          });
-        }
-      });
-
-    return rows;
-  }, [enrolledSubjects, enrolledSessions, recordBySessionId]);
-
-  const filteredHistory = dynamicHistory.filter((h) => {
-    if (filter === "PRESENT") return h.status === "PRESENT" || h.status === "LATE";
-    if (filter === "ABSENT") return h.status === "ABSENT";
-    return true;
-  });
+  const activeTermSummary = useMemo(() => {
+    const total = subjects.reduce((n, s) => n + s.total, 0);
+    const attended = subjects.reduce((n, s) => n + s.attended, 0);
+    const percent = total > 0 ? Math.round((attended / total) * 100) : 0;
+    return { total, attended, absent: Math.max(0, total - attended), percent };
+  }, [subjects]);
 
   const handleExportPDF = async () => {
     if (pdfGenerating) return;
@@ -176,7 +255,8 @@ export default function AttendanceRecordsPage() {
       await new Promise((r) => setTimeout(r, 250));
 
       const studentName = localStorage.getItem("userName") || "Student";
-      const studentId = localStorage.getItem("userId") || "STU-UNKNOWN";
+      const studentId =
+        localStorage.getItem("userUniversityId") || localStorage.getItem("userId") || "STU-UNKNOWN";
       const exportDate = new Date().toLocaleDateString("en-US", {
         year: "numeric",
         month: "long",
@@ -190,7 +270,7 @@ export default function AttendanceRecordsPage() {
 
       // ── Header band ──
       doc.setFillColor(13, 27, 62);
-      doc.rect(0, 0, PW, 34, "F");
+      doc.rect(0, 0, PW, 36, "F");
       doc.setTextColor(255, 255, 255);
       doc.setFont("helvetica", "bold");
       doc.setFontSize(16);
@@ -198,39 +278,40 @@ export default function AttendanceRecordsPage() {
       doc.setFont("helvetica", "normal");
       doc.setFontSize(10);
       doc.text(`Student Name: ${studentName}`, ML, 22);
-      doc.text(`Student ID: ${studentId}`, ML, 28);
+      doc.text(`University ID: ${studentId}`, ML, 28);
+      doc.text(`Term: ${ACTIVE_ACADEMIC_PERIOD}`, PW - ML, 22, { align: "right" });
       doc.text(`Export Date: ${exportDate}`, PW - ML, 28, { align: "right" });
 
       // ── Overall summary ──
-      const totalSessions = subjects.reduce((n, s) => n + s.total, 0);
-      const totalPresent = subjects.reduce((n, s) => n + s.attended, 0);
-      const totalAbsent = totalSessions - totalPresent;
-      const overallPct = totalSessions > 0 ? Math.round((totalPresent / totalSessions) * 100) : 0;
+      const totalSessions = activeTermSummary.total;
+      const totalPresent = activeTermSummary.attended;
+      const totalAbsent = activeTermSummary.absent;
+      const overallPct = activeTermSummary.percent;
       const belowCount = lowAttendanceSubjects.length;
 
       doc.setTextColor(13, 27, 62);
       doc.setFont("helvetica", "bold");
       doc.setFontSize(12);
-      doc.text("Overall Summary", ML, 44);
+      doc.text(`Overall Summary (${ACTIVE_ACADEMIC_PERIOD})`, ML, 46);
 
       doc.setFillColor(244, 247, 252);
       doc.setDrawColor(203, 213, 225);
       doc.setLineWidth(0.3);
-      doc.roundedRect(ML, 48, CW, 30, 2, 2, "FD");
+      doc.roundedRect(ML, 50, CW, 30, 2, 2, "FD");
 
       const summary: [string, string][] = [
         ["Enrolled Subjects", String(subjects.length)],
         ["Total Sessions Held", String(totalSessions)],
         ["Total Attended", String(totalPresent)],
         ["Total Absent", String(totalAbsent)],
-        ["Overall Attendance", `${overallPct}%`],
+        ["Overall Attendance", totalSessions > 0 ? `${overallPct}%` : "No Sessions Yet"],
         ["Subjects Below 60% Requirement", String(belowCount)],
       ];
       summary.forEach(([label, value], i) => {
         const col = i % 2;
         const row = Math.floor(i / 2);
         const x = ML + 5 + col * (CW / 2);
-        const yy = 56 + row * 8;
+        const yy = 58 + row * 8;
         doc.setFont("helvetica", "normal");
         doc.setFontSize(9.5);
         doc.setTextColor(71, 85, 105);
@@ -245,10 +326,10 @@ export default function AttendanceRecordsPage() {
       doc.setTextColor(13, 27, 62);
       doc.setFont("helvetica", "bold");
       doc.setFontSize(12);
-      doc.text("Enrolled Subject Breakdown", ML, 90);
+      doc.text("Enrolled Subject Breakdown", ML, 92);
 
       autoTable(doc, {
-        startY: 94,
+        startY: 96,
         margin: { left: ML, right: ML },
         theme: "grid",
         head: [
@@ -258,8 +339,8 @@ export default function AttendanceRecordsPage() {
           `${s.code} - ${s.name}`,
           String(s.total),
           String(s.attended),
-          String(s.total - s.attended),
-          `${s.percent}%`,
+          String(s.absent),
+          s.total > 0 ? `${s.percent}%` : "—",
           s.total === 0 ? "No Sessions Yet" : s.percent >= 60 ? "Eligible" : "Low Attendance / At Risk",
         ]),
         headStyles: { fillColor: [13, 27, 62], textColor: 255, halign: "center", fontStyle: "bold" },
@@ -311,13 +392,20 @@ export default function AttendanceRecordsPage() {
         </div>
       )}
 
-      <main id="pdf-content" className="flex-1 p-6 sm:p-8 max-w-[620px] w-full mx-auto space-y-6 bg-[#f8fafc]">
-        {/* Title & PDF Export */}
-        <div className="flex items-center justify-between gap-3">
-          <div>
-            <h2 className="text-2xl font-extrabold text-[#0D1B3E]">Attendance Records</h2>
-            <p className="text-slate-500 text-xs font-semibold mt-1">
-              Attendance breakdown across your enrolled subjects.
+      <main id="pdf-content" className="flex-1 px-5 sm:px-8 py-6 sm:py-8 max-w-[740px] w-full mx-auto space-y-6 bg-[#f8fafc] pb-24">
+        {/* Title, Active Term Pill & PDF Export */}
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h2 className="text-2xl font-extrabold text-[#0D1B3E]">Attendance Records</h2>
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                {ACTIVE_ACADEMIC_PERIOD} (Odd)
+              </span>
+            </div>
+            <p className="text-slate-500 text-xs font-semibold">
+              {activeTermSummary.total > 0
+                ? `${activeTermSummary.attended}/${activeTermSummary.total} active-term sessions attended (${activeTermSummary.percent}%) across ${subjects.length} enrolled subjects.`
+                : `Attendance breakdown across your ${subjects.length} enrolled subjects for ${ACTIVE_ACADEMIC_PERIOD}.`}
             </p>
           </div>
 
@@ -374,11 +462,22 @@ export default function AttendanceRecordsPage() {
           </div>
         )}
 
-        {/* Subjects list cards */}
-        <div className="space-y-4">
-          <h3 className="text-xs font-bold text-slate-500 uppercase tracking-widest">
-            Enrolled Subject Statistics ({subjects.length})
-          </h3>
+        {/* Enrolled Subject Statistics */}
+        <div className="space-y-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-xs font-bold text-slate-500 uppercase tracking-widest">
+              Enrolled Subject Statistics ({subjects.length})
+            </h3>
+            {subjectFilter !== "ALL" && (
+              <button
+                type="button"
+                onClick={() => setSubjectFilter("ALL")}
+                className="text-[11px] font-bold text-sky-700 hover:text-sky-900 hover:underline cursor-pointer"
+              >
+                Show all subjects
+              </button>
+            )}
+          </div>
 
           {loading ? (
             <div className="space-y-3">
@@ -394,111 +493,193 @@ export default function AttendanceRecordsPage() {
               </p>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-4">
-              {subjects.map((subj) => (
-                <div
-                  key={subj.id}
-                  className="bg-white border border-slate-200/80 rounded-2xl p-5 shadow-sm space-y-3"
-                >
-                  <div className="flex justify-between items-start gap-2">
-                    <div>
-                      <span className="text-[10px] font-bold text-slate-500 font-mono uppercase">
-                        {subj.code}
-                        {subj.lecturerName ? ` · ${subj.lecturerName}` : ""}
+            <div className="grid grid-cols-1 gap-3.5">
+              {subjects.map((subj) => {
+                const isSelected = subjectFilter === subj.id;
+                return (
+                  <div
+                    key={subj.id}
+                    onClick={() => setSubjectFilter((curr) => (curr === subj.id ? "ALL" : subj.id))}
+                    className={`bg-white border rounded-2xl p-5 shadow-xs space-y-3 transition-all cursor-pointer ${
+                      isSelected
+                        ? "border-[#0D1B3E] ring-1 ring-[#0D1B3E]/20"
+                        : "border-slate-200/80 hover:border-slate-300"
+                    }`}
+                  >
+                    <div className="flex justify-between items-start gap-3">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-[10px] font-extrabold text-[#0D1B3E] bg-slate-100 border border-slate-200 px-2 py-0.5 rounded font-mono uppercase">
+                            {subj.code}
+                          </span>
+                          {subj.lecturerName && (
+                            <span className="text-[10px] font-semibold text-slate-500 truncate">
+                              {subj.lecturerName}
+                            </span>
+                          )}
+                        </div>
+                        <h4 className="text-sm font-extrabold text-[#0D1B3E] mt-1">{subj.name}</h4>
+                      </div>
+                      <span className={`text-base font-black shrink-0 ${subj.textColor}`}>
+                        {subj.total > 0 ? `${subj.percent}%` : "—"}
                       </span>
-                      <h4 className="text-sm font-extrabold text-[#0D1B3E] mt-0.5">{subj.name}</h4>
                     </div>
-                    <span className={`text-base font-black ${subj.textColor}`}>{subj.percent}%</span>
-                  </div>
 
-                  {/* Progress bar */}
-                  <div className="w-full h-3 bg-slate-100 rounded-full overflow-hidden">
-                    <div
-                      className={`h-full rounded-full transition-all duration-700 ${subj.color}`}
-                      style={{ width: `${subj.percent}%` }}
-                    />
-                  </div>
+                    {/* Progress bar */}
+                    <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-700 ${subj.color}`}
+                        style={{ width: subj.total > 0 ? `${subj.percent}%` : "0%" }}
+                      />
+                    </div>
 
-                  <div className="flex justify-between items-center text-[11px] text-slate-500 font-medium">
-                    <span>
-                      {subj.attended}/{subj.total} Sessions Attended
-                    </span>
-                    {subj.total > 0 && subj.percent < 60 && (
-                      <span className="inline-flex items-center gap-1 text-red-600 font-bold">
-                        <svg
-                          className="w-3.5 h-3.5 shrink-0"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2.2"
-                          viewBox="0 0 24 24"
-                          aria-hidden="true"
-                        >
-                          <path
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                            d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z"
-                          />
-                        </svg>
-                        <span>Warning</span>
+                    <div className="flex justify-between items-center text-[11px] text-slate-500 font-medium gap-2">
+                      <span>
+                        {subj.total > 0
+                          ? `${subj.attended}/${subj.total} Sessions Attended`
+                          : "0/0 Sessions Held Yet"}
                       </span>
-                    )}
+                      <div className="flex items-center gap-2">
+                        {subj.total > 0 && subj.percent < 60 && (
+                          <span className="inline-flex items-center gap-1 text-red-600 font-bold">
+                            <svg
+                              className="w-3.5 h-3.5 shrink-0"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2.2"
+                              viewBox="0 0 24 24"
+                              aria-hidden="true"
+                            >
+                              <path
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z"
+                              />
+                            </svg>
+                            <span>Warning</span>
+                          </span>
+                        )}
+                        {subj.total > 0 && (
+                          <span
+                            className={`text-[10px] font-bold ${
+                              isSelected ? "text-[#0D1B3E]" : "text-sky-700"
+                            }`}
+                          >
+                            {isSelected ? "Filtering sessions ✓" : "Filter sessions →"}
+                          </span>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
 
-        {/* Filter Tabs & Recent Sessions */}
-        <div className="space-y-4">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <h3 className="text-xs font-bold text-slate-500 uppercase tracking-widest">Recent Sessions</h3>
+        {/* Recent Sessions: Status Tabs + Subject Filter Dropdown */}
+        <section className="space-y-4 pt-1">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <h3 className="text-xs font-bold text-slate-500 uppercase tracking-widest">
+                Recent Sessions ({filteredHistory.length})
+              </h3>
+              <span className="text-[11px] font-semibold text-slate-400">
+                Newest first · Read-only history
+              </span>
+            </div>
 
-            <div
-              role="tablist"
-              aria-label="Filter recent sessions"
-              className="flex gap-1.5 bg-[#F4F7FC] p-1 rounded-xl border border-slate-200"
-            >
-              {(["ALL", "PRESENT", "ABSENT"] as const).map((f) => (
-                <button
-                  key={f}
-                  type="button"
-                  role="tab"
-                  aria-selected={filter === f}
-                  id={`records-filter-${f.toLowerCase()}`}
-                  onClick={() => setFilter(f)}
-                  className={`py-1.5 px-3.5 text-[10px] font-bold rounded-lg uppercase tracking-wider transition-all duration-200 cursor-pointer ${
-                    filter === f
-                      ? "bg-[#0D1B3E] text-white shadow-xs"
-                      : "text-slate-500 hover:text-slate-800"
-                  }`}
+            {/* Unified Filter Row: Status Tabs + Subject Dropdown */}
+            <div className="bg-white border border-slate-200 rounded-2xl p-2.5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div
+                role="tablist"
+                aria-label="Filter recent sessions by status"
+                className="flex gap-1 bg-[#F4F7FC] p-1 rounded-xl border border-slate-200"
+              >
+                {(
+                  [
+                    { key: "ALL", label: "All Sessions", count: statusCounts.all },
+                    { key: "PRESENT", label: "Present", count: statusCounts.present },
+                    { key: "ABSENT", label: "Absent", count: statusCounts.absent },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    role="tab"
+                    aria-selected={statusFilter === tab.key}
+                    id={`records-filter-${tab.key.toLowerCase()}`}
+                    onClick={() => setStatusFilter(tab.key)}
+                    className={`flex-1 sm:flex-initial py-1.5 px-3 text-[10px] font-bold rounded-lg uppercase tracking-wider transition-all duration-200 cursor-pointer whitespace-nowrap ${
+                      statusFilter === tab.key
+                        ? "bg-[#0D1B3E] text-white shadow-xs"
+                        : "text-slate-500 hover:text-slate-800"
+                    }`}
+                  >
+                    {tab.label} ({tab.count})
+                  </button>
+                ))}
+              </div>
+
+              <div className="sm:min-w-[210px]">
+                <select
+                  id="records-subject-filter"
+                  aria-label="Filter recent sessions by subject"
+                  value={subjectFilter}
+                  onChange={(e) => setSubjectFilter(e.target.value)}
+                  className="w-full bg-[#F4F7FC] border border-slate-200 rounded-xl px-3 py-2 text-xs font-bold text-[#0D1B3E] focus:outline-none focus:border-[#0D1B3E] cursor-pointer"
                 >
-                  {f === "ALL" ? "All Sessions" : f}
-                </button>
-              ))}
+                  <option value="ALL">All Subjects ({dynamicHistory.length})</option>
+                  {subjects.map((subj) => (
+                    <option key={subj.id} value={subj.id}>
+                      {subj.code} — {subj.name} ({subj.total})
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
           </div>
 
-          {/* List of enrolled session history */}
+          {/* Scannable Session History List */}
           <div className="space-y-2.5">
             {filteredHistory.map((item) => (
               <div
                 key={item.id}
-                className="bg-white border border-slate-200 rounded-2xl p-4 flex items-center justify-between gap-3 shadow-sm"
+                className="bg-white border border-slate-200 rounded-2xl p-4 flex items-center justify-between gap-4 shadow-xs hover:border-slate-300 transition-colors"
               >
-                <div className="space-y-1 min-w-0">
-                  <div className="flex items-center gap-2">
+                <div className="space-y-1.5 min-w-0 flex-1">
+                  {/* Top Row: Subject Code Badge + Subject Name + Session # Label */}
+                  <div className="flex items-center gap-2 flex-wrap">
                     {item.courseCode && (
-                      <span className="font-mono text-[10px] font-bold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
+                      <span className="font-mono text-[10px] font-extrabold text-[#0D1B3E] bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-md shrink-0">
                         {item.courseCode}
                       </span>
                     )}
-                    <h4 className="text-xs font-bold text-[#0D1B3E] truncate">{item.course}</h4>
+                    <h4 className="text-xs font-extrabold text-[#0D1B3E] truncate">{item.course}</h4>
+                    <span className="text-[10px] font-bold text-sky-800 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded-md shrink-0">
+                      Session #{item.sessionNumber}
+                    </span>
                   </div>
-                  <div className="flex items-center gap-1.5 text-[11px] text-slate-500 font-medium">
-                    <span>{item.date}</span>
+
+                  {/* Metadata Row: Date + Time + Location + Verification Method */}
+                  <div className="flex items-center gap-1.5 flex-wrap text-[11px] text-slate-500 font-medium">
+                    <span className="font-semibold text-slate-700">{item.date}</span>
                     <span aria-hidden="true" className="text-slate-300">
-                      •
+                      ·
+                    </span>
+                    <span className="font-mono text-[11px] font-bold text-slate-700">
+                      {item.time} WIB
+                    </span>
+                    {item.location && (
+                      <>
+                        <span aria-hidden="true" className="text-slate-300">
+                          ·
+                        </span>
+                        <span>{item.location}</span>
+                      </>
+                    )}
+                    <span aria-hidden="true" className="text-slate-300">
+                      ·
                     </span>
                     <span className={item.status === "ABSENT" ? "text-slate-400 italic" : "text-slate-500"}>
                       {item.method}
@@ -506,29 +687,34 @@ export default function AttendanceRecordsPage() {
                   </div>
                 </div>
 
-                {item.status === "PRESENT" ? (
-                  <span className="shrink-0 bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold px-2.5 py-1 rounded-md uppercase tracking-wider">
-                    Present
-                  </span>
-                ) : item.status === "LATE" ? (
-                  <span className="shrink-0 bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold px-2.5 py-1 rounded-md uppercase tracking-wider">
-                    Late
-                  </span>
-                ) : (
-                  <span className="shrink-0 bg-red-50 text-red-600 border border-red-200 text-[10px] font-bold px-2.5 py-1 rounded-md uppercase tracking-wider">
-                    Absent
-                  </span>
-                )}
+                {/* Right-Aligned Status Pill */}
+                <div className="shrink-0">
+                  {item.status === "PRESENT" ? (
+                    <span className="inline-flex items-center justify-center min-w-[74px] bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-extrabold px-2.5 py-1 rounded-lg uppercase tracking-wider">
+                      Present
+                    </span>
+                  ) : item.status === "LATE" ? (
+                    <span className="inline-flex items-center justify-center min-w-[74px] bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-extrabold px-2.5 py-1 rounded-lg uppercase tracking-wider">
+                      Late
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center justify-center min-w-[74px] bg-red-50 text-red-600 border border-red-200 text-[10px] font-extrabold px-2.5 py-1 rounded-lg uppercase tracking-wider">
+                      Absent
+                    </span>
+                  )}
+                </div>
               </div>
             ))}
 
             {!loading && filteredHistory.length === 0 && (
-              <div className="text-center py-6 text-slate-400 text-xs font-medium bg-white rounded-2xl border border-dashed border-slate-200">
-                No sessions match this filter.
+              <div className="text-center py-7 px-4 text-slate-400 text-xs font-medium bg-white rounded-2xl border border-dashed border-slate-200">
+                {subjectFilter !== "ALL"
+                  ? "No sessions found for this subject and status filter yet."
+                  : "No sessions match this filter."}
               </div>
             )}
           </div>
-        </div>
+        </section>
       </main>
     </div>
   );

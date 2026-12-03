@@ -84,8 +84,12 @@ public class AttendanceResource {
         /** Legacy boolean kept for clients that skip the dedicated verify step */
         public boolean faceVerified;
         public boolean livenessVerified;
-        /** The snapshot captured from the student's webcam */
+        /** True once the student completes the guided 360° surroundings pan check */
+        public Boolean surroundingsVerified;
+        /** The snapshot captured from the student's webcam during Step 1 (Face Check) */
         public String facePhotoBase64;
+        /** Optional compressed snapshots captured during Step 2 (360° Surroundings Pan) */
+        public List<String> surroundingsSnapshotsBase64;
     }
 
     public static class CheckinResult {
@@ -386,6 +390,13 @@ public class AttendanceResource {
                     .build();
         }
 
+        // 3b. Enforce guided 360° surroundings pan check when reported as incomplete
+        if (Boolean.FALSE.equals(request.surroundingsVerified)) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(new ErrorResponse("360° surroundings pan check must be completed before submitting attendance."))
+                    .build();
+        }
+
         // 4. Determine status: PRESENT or LATE
         String status = "PRESENT";
         if (session.createdAt != null) {
@@ -410,7 +421,11 @@ public class AttendanceResource {
         record.sessionId = session.id.toString();
         record.timestamp = Instant.now();
         record.status = status;
-        record.verificationMethods = Arrays.asList("QR", "GPS", "FACE");
+        boolean surroundingsOk = Boolean.TRUE.equals(request.surroundingsVerified);
+        record.surroundingsVerified = surroundingsOk;
+        record.verificationMethods = surroundingsOk
+                ? Arrays.asList("QR", "GPS", "FACE", "SURROUNDINGS_360")
+                : Arrays.asList("QR", "GPS", "FACE");
         record.location = session.floor + " · " + session.room;
         
         // Strip data URI prefix if it exists in the photo base64 string
@@ -421,6 +436,20 @@ public class AttendanceResource {
                 base64 = base64.substring(commaIdx + 1).trim();
             }
             record.facePhotoBase64 = base64;
+        }
+
+        if (request.surroundingsSnapshotsBase64 != null && !request.surroundingsSnapshotsBase64.isEmpty()) {
+            List<String> sanitized = new ArrayList<>();
+            int limit = Math.min(3, request.surroundingsSnapshotsBase64.size());
+            for (int i = 0; i < limit; i++) {
+                String raw = request.surroundingsSnapshotsBase64.get(i);
+                if (raw == null || raw.isBlank()) continue;
+                int commaIdx = raw.indexOf(',');
+                sanitized.add(commaIdx >= 0 ? raw.substring(commaIdx + 1).trim() : raw.trim());
+            }
+            if (!sanitized.isEmpty()) {
+                record.surroundingsSnapshotsBase64 = sanitized;
+            }
         }
 
         record.persist();

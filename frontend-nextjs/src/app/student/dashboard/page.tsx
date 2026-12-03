@@ -214,7 +214,7 @@ export default function StudentDashboard() {
       eyebrow: "Next Enrolled Session",
       clock: "--:--:--",
       title: "No enrolled classes yet",
-      subtitle: "Select your Batch 2024 or 2025 class cohort below to auto-enroll.",
+      subtitle: "Contact an administrator to assign your Batch 2024 (TI24*) class cohort.",
     };
   }, [activeSessions, nextScheduled, nowMs, loading, activePeriodLabel, currentSemester, classDetails]);
 
@@ -262,11 +262,11 @@ export default function StudentDashboard() {
     <div className="flex-1 flex flex-col">
       <Header />
 
-      <main className="flex-1 p-6 sm:p-8 max-w-[660px] w-full mx-auto space-y-6">
+      <main className="flex-1 px-5 sm:px-8 py-6 sm:py-8 max-w-[740px] w-full mx-auto space-y-6 pb-24">
         {/* Welcome Message + Class, Batch & Semester Summary */}
         <div className="space-y-3">
           <div>
-            <h2 className="text-2xl font-extrabold text-[#0D1B3E]">Welcome back, {userName}!</h2>
+            <h2 className="text-2xl font-extrabold tracking-tight text-[#0D1B3E]">Welcome back, {userName}!</h2>
             <p className="text-slate-500 text-xs font-semibold mt-1">
               {activePeriodSubjects.length > 0
                 ? `Enrolled in ${activePeriodSubjects.length} active ${
@@ -336,7 +336,7 @@ export default function StudentDashboard() {
             </h3>
             <p className="text-xs text-amber-800 font-medium mt-1 leading-relaxed">
               Class cohort assignments are managed by the system administrator. Please contact your
-              administrator to assign your Batch 2024 or 2025 class for{" "}
+              administrator to assign your Batch 2024 (TI24*) class for{" "}
               <strong>{activePeriodLabel}</strong>.
             </p>
           </div>
@@ -422,7 +422,7 @@ export default function StudentDashboard() {
         <div className="space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
-              <h3 className="text-xs font-bold text-slate-500 uppercase tracking-widest">
+              <h3 className="text-xs font-extrabold text-slate-500 uppercase tracking-widest">
                 {isViewingActivePeriod
                   ? `Active Odd Semester Classes (${displayedSubjects.length})`
                   : isViewingQueuedEven
@@ -508,16 +508,16 @@ export default function StudentDashboard() {
               {subjectCards.map((item) => (
                 <div
                   key={item.id}
-                  className="bg-white border border-slate-200/80 rounded-2xl p-4 flex items-start justify-between gap-3 shadow-sm hover:border-slate-300 transition-all"
+                  className="bg-white border border-slate-200/80 rounded-2xl p-5 flex items-center justify-between gap-4 shadow-xs hover:border-slate-300 transition-all"
                 >
-                  <div className="space-y-1 min-w-0">
+                  <div className="space-y-1.5 min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[10px] font-bold text-slate-600 bg-slate-100 border border-slate-200 px-1.5 py-0.5 rounded font-mono">
+                      <span className="text-[10px] font-extrabold text-[#0D1B3E] bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-md font-mono">
                         {item.code}
                       </span>
                       {item.academicPeriod && (
                         <span
-                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${
+                          className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
                             item.activePeriod
                               ? "text-sky-700 bg-sky-50 border-sky-200"
                               : "text-slate-600 bg-slate-50 border-slate-200"
@@ -527,12 +527,12 @@ export default function StudentDashboard() {
                         </span>
                       )}
                       {item.displaySemester && (
-                        <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded">
+                        <span className="text-[10px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md">
                           Sem {item.displaySemester}
                         </span>
                       )}
                     </div>
-                    <h4 className="text-sm font-bold text-[#0D1B3E]">{item.name}</h4>
+                    <h4 className="text-sm font-extrabold text-[#0D1B3E]">{item.name}</h4>
                     <p className="text-xs font-semibold text-slate-600">
                       {item.schedule || `${item.defaultFloor} · ${item.defaultRoom}`}
                     </p>
@@ -544,40 +544,40 @@ export default function StudentDashboard() {
                     </p>
                   </div>
 
-                  {/* Status Chips */}
+                  {/* Standardized Right-Aligned Status Pills */}
                   {item.status === "LIVE" && (
-                    <span className="shrink-0 inline-flex items-center gap-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold px-3 py-1.5 rounded-full uppercase tracking-wider">
+                    <span className="shrink-0 inline-flex items-center gap-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-extrabold px-2.5 py-1 rounded-full uppercase tracking-wider">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping" />
                       Live Now
                     </span>
                   )}
                   {item.status === "PRESENT" && (
-                    <span className="shrink-0 bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold px-3 py-1.5 rounded-full uppercase tracking-wider">
+                    <span className="shrink-0 inline-flex items-center bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-extrabold px-2.5 py-1 rounded-full uppercase tracking-wider">
                       Present
                     </span>
                   )}
                   {item.status === "LATE" && (
-                    <span className="shrink-0 bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold px-3 py-1.5 rounded-full uppercase tracking-wider">
+                    <span className="shrink-0 inline-flex items-center bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-extrabold px-2.5 py-1 rounded-full uppercase tracking-wider">
                       Late
                     </span>
                   )}
                   {item.status === "ABSENT" && (
-                    <span className="shrink-0 bg-red-50 text-red-600 border border-red-200 text-[10px] font-bold px-3 py-1.5 rounded-full uppercase tracking-wider">
+                    <span className="shrink-0 inline-flex items-center bg-red-50 text-red-600 border border-red-200 text-[10px] font-extrabold px-2.5 py-1 rounded-full uppercase tracking-wider">
                       Absent
                     </span>
                   )}
                   {item.status === "ENROLLED" && (
-                    <span className="shrink-0 bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold px-3 py-1.5 rounded-full uppercase tracking-wider">
+                    <span className="shrink-0 inline-flex items-center bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-extrabold px-2.5 py-1 rounded-full uppercase tracking-wider">
                       Active Odd{item.displaySemester ? ` · Sem ${item.displaySemester}` : ""}
                     </span>
                   )}
                   {item.status === "QUEUED" && (
-                    <span className="shrink-0 bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold px-3 py-1.5 rounded-full uppercase tracking-wider">
+                    <span className="shrink-0 inline-flex items-center bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-extrabold px-2.5 py-1 rounded-full uppercase tracking-wider">
                       Queued After Gasal
                     </span>
                   )}
                   {item.status === "ARCHIVED" && (
-                    <span className="shrink-0 bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-bold px-3 py-1.5 rounded-full uppercase tracking-wider">
+                    <span className="shrink-0 inline-flex items-center bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-extrabold px-2.5 py-1 rounded-full uppercase tracking-wider">
                       Prior Odd
                     </span>
                   )}

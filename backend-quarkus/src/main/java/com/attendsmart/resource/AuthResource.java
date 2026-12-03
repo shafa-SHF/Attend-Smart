@@ -9,6 +9,10 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 import jakarta.annotation.security.PermitAll;
@@ -38,8 +42,35 @@ public class AuthResource {
         public String name;
         public String email;
         public String password;
-        /** Student class cohort code — batches 24 (2024) and 25 (2025) only (e.g., TI24T, TI25T). */
+        /** Required Batch 2024 university ID / NIM (e.g., 20240040001). */
+        public String universityId;
+        /** Student class cohort code — Batch 2024 TI cohorts only (e.g., TI24T, TI24I). */
         public String classCode;
+    }
+
+    public static class Batch2024StudentDirectoryItem {
+        public String universityId;
+        public String name;
+        public String email;
+        public String classCode;
+        public int batchYear;
+        public boolean demoSeeded;
+
+        public Batch2024StudentDirectoryItem(
+                String universityId,
+                String name,
+                String email,
+                String classCode,
+                int batchYear,
+                boolean demoSeeded
+        ) {
+            this.universityId = universityId;
+            this.name = name;
+            this.email = email;
+            this.classCode = classCode;
+            this.batchYear = batchYear;
+            this.demoSeeded = demoSeeded;
+        }
     }
 
     public static class AuthResponse {
@@ -47,6 +78,7 @@ public class AuthResource {
         public String id;
         public String name;
         public String email;
+        public String universityId;
         public String role;
         public String classCode;
         public Integer batchYear;
@@ -59,6 +91,7 @@ public class AuthResource {
                 String id,
                 String name,
                 String email,
+                String universityId,
                 String role,
                 String classCode,
                 Integer batchYear,
@@ -70,6 +103,7 @@ public class AuthResource {
             this.id    = id;
             this.name  = name;
             this.email = email;
+            this.universityId = universityId;
             this.role  = role;
             this.classCode = classCode;
             this.batchYear = batchYear;
@@ -121,6 +155,7 @@ public class AuthResource {
                 user.id.toString(),
                 user.name,
                 user.email,
+                user.universityId,
                 user.role,
                 user.classCode,
                 user.batchYear,
@@ -128,6 +163,49 @@ public class AuthResource {
                 user.activeAcademicPeriod,
                 user.mustChangePassword
         )).build();
+    }
+
+    // ─── GET /api/auth/batch2024-students ─────────────────────────────────────
+
+    private static final Set<String> SEEDED_DEMO_STUDENT_EMAILS = Set.of(
+            "student@attendsmart.com",
+            "maya.patel@attendsmart.com",
+            "raka.pratama@attendsmart.edu",
+            "liam.nguyen@attendsmart.com",
+            "alya.putri@attendsmart.edu",
+            "daniel.kim@attendsmart.edu"
+    );
+
+    /**
+     * Public helper returning non-sensitive Batch 2024 (TI24*) student directory metadata
+     * for the /login Mock Biometric / Autofill ID picker (no passwords or tokens exposed).
+     */
+    @GET
+    @Path("/batch2024-students")
+    public List<Batch2024StudentDirectoryItem> listBatch2024Students() {
+        List<User> students = User.list("role", "STUDENT");
+        List<Batch2024StudentDirectoryItem> items = new ArrayList<>();
+        for (User u : students) {
+            ClassCohortService.ParsedClassCode parsed = classCohortService.parseClassCode(u.classCode);
+            if (parsed == null || parsed.entryYear != 2024) {
+                continue;
+            }
+            if (u.universityId == null || u.universityId.isBlank()) {
+                continue;
+            }
+            boolean isSeeded = u.email != null && SEEDED_DEMO_STUDENT_EMAILS.contains(u.email.toLowerCase());
+            items.add(new Batch2024StudentDirectoryItem(
+                    u.universityId,
+                    u.name,
+                    u.email,
+                    parsed.normalizedCode,
+                    2024,
+                    isSeeded
+            ));
+        }
+        items.sort(Comparator.comparing((Batch2024StudentDirectoryItem i) -> i.demoSeeded ? 0 : 1)
+                .thenComparing(i -> i.universityId));
+        return items;
     }
 
     // ─── POST /api/auth/register ──────────────────────────────────────────────
@@ -187,14 +265,32 @@ public class AuthResource {
                     .build();
         }
 
-        // ── Class cohort validation (strictly batches 24 & 25; no 26 batch) ──
-        String classError = classCohortService.validateClassCode(request.classCode);
+        // ── Batch 2024 University ID validation (strictly Batch 2024 only) ────
+        String univIdError = classCohortService.validateBatch2024UniversityId(request.universityId);
+        if (univIdError != null) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(new ErrorResponse(univIdError))
+                    .build();
+        }
+        String normalizedUniversityId = classCohortService.normalizeUniversityId(request.universityId);
+
+        if (User.findByUniversityId(normalizedUniversityId) != null) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(new ErrorResponse("University ID '" + normalizedUniversityId + "' is already registered."))
+                    .build();
+        }
+
+        // ── Class cohort validation (strictly Batch 2024 TI24* cohorts only) ──
+        String effectiveClassCode = (request.classCode != null && !request.classCode.isBlank())
+                ? request.classCode
+                : "TI24T";
+        String classError = classCohortService.validateClassCode(effectiveClassCode);
         if (classError != null) {
             return Response.status(Response.Status.BAD_REQUEST)
                     .entity(new ErrorResponse(classError))
                     .build();
         }
-        ClassCohortService.ParsedClassCode parsedClass = classCohortService.parseClassCode(request.classCode);
+        ClassCohortService.ParsedClassCode parsedClass = classCohortService.parseClassCode(effectiveClassCode);
 
         // ── Reserved system account guard ─────────────────────────────────────
         // The canonical admin email is a fixed system identity; it cannot be claimed
@@ -212,13 +308,14 @@ public class AuthResource {
                     .build();
         }
 
-        // ── Persist the new student & auto-enroll into active-period subjects ─
+        // ── Persist the new Batch 2024 student & auto-enroll active subjects ──
         User student = new User();
         student.name               = request.name.trim();
         student.email              = normalizedEmail;
+        student.universityId       = normalizedUniversityId;
         student.passwordHash       = hashPassword(request.password);
         student.role               = "STUDENT"; // Always fixed — never trust a client-supplied role
-        student.classCode          = parsedClass.normalizedCode;
+        student.classCode          = parsedClass.normalizedCode; // Locked strictly to TI24*
         student.mustChangePassword = false;
 
         student.persist();
@@ -234,9 +331,10 @@ public class AuthResource {
                         student.id.toString(),
                         student.name,
                         student.email,
+                        student.universityId,
                         student.role,
                         student.classCode,
-                        student.batchYear,
+                        2024,
                         student.currentSemester,
                         student.activeAcademicPeriod,
                         false

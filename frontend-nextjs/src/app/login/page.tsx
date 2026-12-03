@@ -3,12 +3,21 @@
 import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { authApi, usersApi } from "@/lib/api";
-import { SUPPORTED_CLASS_OPTIONS } from "@/lib/classCohorts";
+import type { Batch2024StudentDirectoryItem } from "@/lib/api";
+import {
+  SUPPORTED_CLASS_OPTIONS,
+  normalizeUniversityId,
+  validateBatch2024UniversityId,
+} from "@/lib/classCohorts";
 
 // ── Cookie helper so middleware can read auth state ──────────────────────────
 function setCookie(name: string, value: string, days = 7) {
   const expires = new Date(Date.now() + days * 864e5).toUTCString();
   document.cookie = `${name}=${value}; path=/; expires=${expires}; SameSite=Lax`;
+}
+
+function clearCookie(name: string) {
+  document.cookie = `${name}=; path=/; max-age=0; SameSite=Lax`;
 }
 
 // ── Persist session data shared by login + register ──────────────────────────
@@ -17,14 +26,24 @@ function persistSession(data: {
   id: string;
   name: string;
   email: string;
+  universityId?: string | null;
   role: string;
   classCode?: string | null;
+  mustChangePassword?: boolean;
 }) {
+  // Clear any prior user's ephemeral live session state on shared browsers
+  localStorage.removeItem("activeSessionId");
+  localStorage.removeItem("live_verification_feed");
   localStorage.setItem("token", data.token);
   localStorage.setItem("userRole", data.role);
   localStorage.setItem("userName", data.name);
   localStorage.setItem("userId", data.id);
   localStorage.setItem("userEmail", data.email);
+  if (data.universityId) {
+    localStorage.setItem("userUniversityId", data.universityId);
+  } else {
+    localStorage.removeItem("userUniversityId");
+  }
   if (data.classCode) {
     localStorage.setItem("userClassCode", data.classCode);
   } else {
@@ -32,6 +51,11 @@ function persistSession(data: {
   }
   setCookie("attendsmart_token", data.token);
   setCookie("attendsmart_role", data.role);
+  if (data.mustChangePassword) {
+    setCookie("attendsmart_must_change_password", "true");
+  } else {
+    clearCookie("attendsmart_must_change_password");
+  }
 }
 
 type Role = "STUDENT" | "LECTURER" | "ADMIN";
@@ -61,7 +85,7 @@ const ROLE_CONFIG: Record<
     tabLabel: "Lecturer",
     displayName: "Lecturer",
     emailLabel: "Lecturer Email",
-    emailPlaceholder: "shafa.lecturer@attendsmart.edu",
+    emailPlaceholder: "niko.suwaryo@nusaputra.ac.id",
     submitLabel: "Sign In as Lecturer",
     noticeTitle: "Lecturer Access Only",
     noticeBody:
@@ -79,19 +103,41 @@ const ROLE_CONFIG: Record<
   },
 };
 
-const STUDENT_DEMO_CREDENTIALS = {
-  email: "student@attendsmart.com",
-  password: "password",
-};
+const DEFAULT_DEMO_STUDENT_PASSWORD = "password";
+
+const FALLBACK_BATCH_2024_STUDENTS: Batch2024StudentDirectoryItem[] = [
+  { universityId: "20240040001", name: "John Doe", email: "student@attendsmart.com", classCode: "TI24T", batchYear: 2024, demoSeeded: true },
+  { universityId: "20240040002", name: "Maya Patel", email: "maya.patel@attendsmart.com", classCode: "TI24T", batchYear: 2024, demoSeeded: true },
+  { universityId: "20240040003", name: "Raka Pratama", email: "raka.pratama@attendsmart.edu", classCode: "TI24T", batchYear: 2024, demoSeeded: true },
+  { universityId: "20240040004", name: "Liam Nguyen", email: "liam.nguyen@attendsmart.com", classCode: "TI24I", batchYear: 2024, demoSeeded: true },
+  { universityId: "20240040005", name: "Alya Putri", email: "alya.putri@attendsmart.edu", classCode: "TI24I", batchYear: 2024, demoSeeded: true },
+  { universityId: "20240040006", name: "Daniel Kim", email: "daniel.kim@attendsmart.edu", classCode: "TI24I", batchYear: 2024, demoSeeded: true },
+];
+
+const REGISTER_AUTOFILL_PRESETS = [
+  { universityId: "20240040101", name: "Nabila Azzahra", email: "nabila.azzahra@nusaputra.ac.id", classCode: "TI24T" },
+  { universityId: "20240040102", name: "Bagas Mahendra", email: "bagas.mahendra@nusaputra.ac.id", classCode: "TI24T" },
+  { universityId: "20240040103", name: "Clara Wijaya", email: "clara.wijaya@nusaputra.ac.id", classCode: "TI24I" },
+  { universityId: "20240040104", name: "Fajar Ramadhan", email: "fajar.ramadhan@nusaputra.ac.id", classCode: "TI24T" },
+  { universityId: "20240040105", name: "Keisha Putri", email: "keisha.putri@nusaputra.ac.id", classCode: "TI24I" },
+  { universityId: "20240040106", name: "Rizky Firmansyah", email: "rizky.firmansyah@nusaputra.ac.id", classCode: "TI24T" },
+];
 
 function LoginPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const initialView: View = searchParams.get("view") === "register" ? "register" : "login";
 
+  const redirectParam = searchParams.get("redirect") || "";
+  const initialRole: Role = redirectParam.startsWith("/lecturer")
+    ? "LECTURER"
+    : redirectParam.startsWith("/admin")
+    ? "ADMIN"
+    : "STUDENT";
+
   // ── Shared state ─────────────────────────────────────────────────────────
   const [view, setView] = useState<View>(initialView);
-  const [role, setRole] = useState<Role>("STUDENT");
+  const [role, setRole] = useState<Role>(initialRole);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [successNotice, setSuccessNotice] = useState("");
@@ -101,6 +147,18 @@ function LoginPageContent() {
     if (searchParams.get("view") === "register") {
       setRole("STUDENT");
       setView("register");
+      return;
+    }
+    const targetRedirect = searchParams.get("redirect") || "";
+    if (targetRedirect.startsWith("/lecturer")) {
+      setRole("LECTURER");
+    } else if (targetRedirect.startsWith("/admin")) {
+      setRole("ADMIN");
+    }
+    if (searchParams.get("forcePasswordChange") === "1") {
+      setError(
+        "Please sign in with your temporary password and set a personal password before accessing the dashboard."
+      );
     }
   }, [searchParams]);
 
@@ -114,11 +172,33 @@ function LoginPageContent() {
   const [loginPassword, setLoginPassword] = useState("");
 
   // ── Register form state ───────────────────────────────────────────────────
+  const [regUniversityId, setRegUniversityId] = useState("");
   const [regName, setRegName] = useState("");
   const [regEmail, setRegEmail] = useState("");
   const [regClassCode, setRegClassCode] = useState("TI24T");
   const [regPassword, setRegPassword] = useState("");
   const [regConfirm, setRegConfirm] = useState("");
+
+  // ── Batch 2024 Student Directory for Mock Biometric / Autofill ID ─────────
+  const [batch2024Students, setBatch2024Students] = useState<Batch2024StudentDirectoryItem[]>(
+    FALLBACK_BATCH_2024_STUDENTS
+  );
+  const [selectedStudentIdx, setSelectedStudentIdx] = useState<number>(0);
+  const [regAutofillIdx, setRegAutofillIdx] = useState<number>(0);
+
+  useEffect(() => {
+    authApi
+      .batch2024Students()
+      .then((list) => {
+        if (Array.isArray(list) && list.length > 0) {
+          setBatch2024Students(list);
+          setSelectedStudentIdx(0);
+        }
+      })
+      .catch(() => {
+        // keep built-in Batch 2024 fallback list
+      });
+  }, []);
 
   // ── Forgot password state ─────────────────────────────────────────────────
   const [forgotEmail, setForgotEmail] = useState("");
@@ -165,6 +245,7 @@ function LoginPageContent() {
     setBiometricState("idle");
     setLoginEmail("");
     setLoginPassword("");
+    setRegUniversityId("");
     setRegName("");
     setRegEmail("");
     setRegPassword("");
@@ -176,11 +257,17 @@ function LoginPageContent() {
     setShowRegConfirm(false);
   };
 
-  // ── Redirect after authentication ─────────────────────────────────────────
+  // ── Redirect after authentication (honors safe same-role ?redirect= param) ─
   const redirectForRole = (r: string) => {
-    if (r === "STUDENT") router.push("/student/dashboard");
-    else if (r === "LECTURER") router.push("/lecturer/dashboard");
-    else if (r === "ADMIN") router.push("/admin/dashboard");
+    const requested = searchParams.get("redirect") || "";
+    const isSafeInternal = requested.startsWith("/") && !requested.startsWith("//");
+    if (r === "STUDENT") {
+      router.push(isSafeInternal && requested.startsWith("/student") ? requested : "/student/dashboard");
+    } else if (r === "LECTURER") {
+      router.push(isSafeInternal && requested.startsWith("/lecturer") ? requested : "/lecturer/dashboard");
+    } else if (r === "ADMIN") {
+      router.push(isSafeInternal && requested.startsWith("/admin") ? requested : "/admin/dashboard");
+    }
   };
 
   // ── Login handler ─────────────────────────────────────────────────────────
@@ -224,11 +311,21 @@ function LoginPageContent() {
     }
   };
 
-  // ── Register handler (STUDENT only) ───────────────────────────────────────
+  // ── Register handler (STUDENT only — strictly Batch 2024) ─────────────────
+  const regUniversityIdError = regUniversityId.trim()
+    ? validateBatch2024UniversityId(regUniversityId)
+    : null;
+
   const handleRegister = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setError("");
     setSuccessNotice("");
+
+    const univIdErr = validateBatch2024UniversityId(regUniversityId);
+    if (univIdErr) {
+      setError(univIdErr);
+      return;
+    }
 
     if (regName.trim().length < 2) {
       setError("Please enter your full name (at least 2 characters).");
@@ -248,17 +345,26 @@ function LoginPageContent() {
       return;
     }
 
-    if (!regClassCode) {
-      setError("Please select your class cohort (Batch 24 or 25).");
+    if (!regClassCode || !/^TI24[A-Z]$/.test(regClassCode)) {
+      setError("Only Batch 2024 TI class cohorts (TI24T / TI24I) are eligible.");
       return;
     }
 
     setLoading(true);
     try {
       const normalizedEmail = regEmail.trim().toLowerCase();
-      const data = await authApi.register(regName.trim(), normalizedEmail, regPassword, regClassCode);
+      const normalizedUnivId = normalizeUniversityId(regUniversityId);
+      const data = await authApi.register(
+        regName.trim(),
+        normalizedEmail,
+        regPassword,
+        regClassCode,
+        normalizedUnivId
+      );
       persistSession(data);
-      setSuccessNotice(`Account created for ${regClassCode}! Enrolling your active subjects…`);
+      setSuccessNotice(
+        `Batch 2024 account created (${normalizedUnivId} · ${regClassCode})! Enrolling your active subjects…`
+      );
       redirectForRole(data.role || "STUDENT");
     } catch (err: any) {
       console.error("Registration error details:", err);
@@ -268,30 +374,87 @@ function LoginPageContent() {
     }
   };
 
-  // ── Biometric mock / autofill ID (STUDENT demo quick-login) ───────────────
-  const handleBiometricMock = async () => {
+  // ── Autofill a fresh Batch 2024 student record inside Create Account ──────
+  const handleRegisterAutofillId = () => {
     if (role !== "STUDENT" || loading) return;
+    setError("");
+    const existingIds = new Set(
+      batch2024Students.map((s) => normalizeUniversityId(s.universityId))
+    );
+    const existingEmails = new Set(
+      batch2024Students.map((s) => s.email.trim().toLowerCase())
+    );
+
+    const available = REGISTER_AUTOFILL_PRESETS.filter(
+      (p) =>
+        !existingIds.has(normalizeUniversityId(p.universityId)) &&
+        !existingEmails.has(p.email.toLowerCase())
+    );
+    const pool = available.length > 0 ? available : REGISTER_AUTOFILL_PRESETS;
+    const preset = pool[regAutofillIdx % pool.length];
+    setRegAutofillIdx((prev) => (prev + 1) % pool.length);
+
+    setRegUniversityId(preset.universityId);
+    setRegName(preset.name);
+    setRegEmail(preset.email);
+    setRegClassCode(preset.classCode);
+    setSuccessNotice(
+      `Autofilled Batch 2024 ID ${preset.universityId} (${preset.name} · ${preset.classCode}). Set a password (min 8 chars) or edit any field.`
+    );
+  };
+
+  const activeAutofillStudent =
+    batch2024Students[selectedStudentIdx] || FALLBACK_BATCH_2024_STUDENTS[0];
+
+  const handleCycleAutofillStudent = () => {
+    if (batch2024Students.length <= 1) return;
+    const nextIdx = (selectedStudentIdx + 1) % batch2024Students.length;
+    setSelectedStudentIdx(nextIdx);
+    const nextStudent = batch2024Students[nextIdx];
+    setLoginEmail(nextStudent.email);
+    setLoginPassword(nextStudent.demoSeeded ? DEFAULT_DEMO_STUDENT_PASSWORD : "");
+    setError("");
+    setSuccessNotice(
+      `Selected ${nextStudent.name} (${nextStudent.universityId} · ${nextStudent.classCode}).`
+    );
+  };
+
+  // ── Biometric mock / autofill ID across all Batch 2024 students ───────────
+  const handleBiometricMock = async () => {
+    if (role !== "STUDENT" || loading || !activeAutofillStudent) return;
 
     setError("");
     setSuccessNotice("");
     setLoading(true);
     setBiometricState("scanning");
 
-    // Populate verified student demo credentials immediately for clear visual feedback
-    setLoginEmail(STUDENT_DEMO_CREDENTIALS.email);
-    setLoginPassword(STUDENT_DEMO_CREDENTIALS.password);
+    setLoginEmail(activeAutofillStudent.email);
+    if (activeAutofillStudent.demoSeeded) {
+      setLoginPassword(DEFAULT_DEMO_STUDENT_PASSWORD);
+    } else {
+      setLoginPassword("");
+    }
 
     try {
-      // Brief visual scan beat so the user clearly sees biometric verification + autofill
-      await new Promise((resolve) => setTimeout(resolve, 450));
+      await new Promise((resolve) => setTimeout(resolve, 400));
+
+      // For custom-registered Batch 2024 students, autofill email & prompt for their personal password
+      if (!activeAutofillStudent.demoSeeded) {
+        setBiometricState("verified");
+        setSuccessNotice(
+          `Autofilled Batch 2024 ID ${activeAutofillStudent.universityId} (${activeAutofillStudent.name} · ${activeAutofillStudent.classCode}). Enter your password to sign in.`
+        );
+        return;
+      }
+
       setBiometricState("verified");
       setSuccessNotice(
-        `Biometric ID verified. Signing in as ${STUDENT_DEMO_CREDENTIALS.email}…`
+        `Biometric ID verified (${activeAutofillStudent.universityId} · ${activeAutofillStudent.classCode}). Signing in as ${activeAutofillStudent.name}…`
       );
 
       const data = await authApi.login(
-        STUDENT_DEMO_CREDENTIALS.email,
-        STUDENT_DEMO_CREDENTIALS.password,
+        activeAutofillStudent.email,
+        DEFAULT_DEMO_STUDENT_PASSWORD,
         "STUDENT"
       );
 
@@ -299,7 +462,7 @@ function LoginPageContent() {
 
       if (data.mustChangePassword) {
         setPendingRole(data.role);
-        setPendingCurrentPassword(loginPassword);
+        setPendingCurrentPassword(DEFAULT_DEMO_STUDENT_PASSWORD);
         setLoginPassword("");
         setNewPassword("");
         setConfirmNewPassword("");
@@ -315,7 +478,7 @@ function LoginPageContent() {
       setSuccessNotice("");
       setError(
         err?.message ||
-          "Demo credentials were filled in, but authentication failed. Ensure the backend server is running."
+          "Student ID was autofilled, but authentication failed. Verify the password or ensure the backend is running."
       );
     } finally {
       setLoading(false);
@@ -344,6 +507,7 @@ function LoginPageContent() {
     setLoading(true);
     try {
       await usersApi.changeMyPassword(pendingCurrentPassword, newPassword);
+      clearCookie("attendsmart_must_change_password");
       setPendingCurrentPassword("");
       setNewPassword("");
       setConfirmNewPassword("");
@@ -737,6 +901,23 @@ function LoginPageContent() {
             >
               {loading ? "Updating Password…" : "Update Password & Continue"}
             </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                localStorage.clear();
+                clearCookie("attendsmart_token");
+                clearCookie("attendsmart_role");
+                clearCookie("attendsmart_must_change_password");
+                setPendingCurrentPassword("");
+                setNewPassword("");
+                setConfirmNewPassword("");
+                switchView("login");
+              }}
+              className="w-full py-2.5 text-xs font-bold text-slate-500 hover:text-[#0D1B3E] transition-colors cursor-pointer"
+            >
+              Sign out &amp; return to Sign In
+            </button>
           </form>
         )}
 
@@ -821,10 +1002,74 @@ function LoginPageContent() {
         )}
 
         {/* ════════════════════════════════════════════════════════════════════
-            REGISTER FORM (STUDENT only)
+            REGISTER FORM (STUDENT only — strictly Batch 2024)
             ════════════════════════════════════════════════════════════════════ */}
         {view === "register" && role === "STUDENT" && (
           <form id="register-form" onSubmit={handleRegister} className="space-y-4">
+            {/* Mock Biometric / Autofill Batch 2024 ID Helper */}
+            <div className="bg-[#F4F7FC] border border-slate-200 rounded-2xl p-3.5 flex items-center justify-between gap-2.5">
+              <div className="min-w-0">
+                <p className="text-[11px] font-extrabold text-[#0D1B3E] uppercase tracking-wider">
+                  Batch 2024 ID Autofill
+                </p>
+                <p className="text-[11px] text-slate-500 font-medium mt-0.5">
+                  Cycle through valid Batch 2024 student IDs or enter yours manually below.
+                </p>
+              </div>
+              <button
+                id="reg-autofill-id-btn"
+                type="button"
+                onClick={handleRegisterAutofillId}
+                disabled={loading}
+                className="shrink-0 bg-white hover:bg-slate-100 border border-slate-300 text-[#0D1B3E] text-[11px] font-extrabold px-3 py-2 rounded-xl shadow-xs cursor-pointer transition-colors"
+              >
+                Autofill ID ↻
+              </button>
+            </div>
+
+            {/* University ID (Batch 2024 Strictly Enforced) */}
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <label
+                  htmlFor="reg-university-id"
+                  className="block text-xs font-bold text-slate-600 uppercase tracking-wider"
+                >
+                  University ID (Batch 2024)
+                </label>
+                <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-sky-50 text-sky-800 border border-sky-200">
+                  Batch 2024 Locked
+                </span>
+              </div>
+              <input
+                id="reg-university-id"
+                type="text"
+                placeholder="e.g. 20240040015"
+                value={regUniversityId}
+                onChange={(e) => setRegUniversityId(e.target.value)}
+                required
+                className={`w-full bg-[#F4F7FC] border rounded-2xl px-4 py-3.5 text-sm font-mono font-bold text-[#0D1B3E] placeholder:text-slate-400 focus:outline-none focus:bg-white transition-all ${
+                  regUniversityIdError
+                    ? "border-red-400 focus:border-red-500 focus:ring-2 focus:ring-red-200"
+                    : regUniversityId.trim()
+                    ? "border-emerald-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200"
+                    : "border-slate-200 focus:border-[#0D1B3E] focus:ring-2 focus:ring-[#0D1B3E]/15"
+                }`}
+              />
+              {regUniversityIdError ? (
+                <p id="reg-university-id-error" className="text-[11px] text-red-600 font-semibold mt-1.5 ml-1">
+                  {regUniversityIdError}
+                </p>
+              ) : regUniversityId.trim() ? (
+                <p className="text-[11px] text-emerald-700 font-semibold mt-1.5 ml-1">
+                  ✓ Valid Batch 2024 University ID — Batch locked to 2024 (TI24*)
+                </p>
+              ) : (
+                <p className="text-[11px] text-slate-500 font-medium mt-1.5 ml-1">
+                  Must start with <strong>2024</strong> (e.g. <span className="font-mono">20240040015</span>). Non-2024 batch IDs are rejected.
+                </p>
+              )}
+            </div>
+
             {/* Full Name */}
             <div>
               <label
@@ -836,7 +1081,7 @@ function LoginPageContent() {
               <input
                 id="reg-name"
                 type="text"
-                placeholder="e.g. Jane Doe"
+                placeholder="e.g. Nabila Azzahra"
                 value={regName}
                 onChange={(e) => setRegName(e.target.value)}
                 required
@@ -856,7 +1101,7 @@ function LoginPageContent() {
               <input
                 id="reg-email"
                 type="email"
-                placeholder="student@attendsmart.com"
+                placeholder="name@nusaputra.ac.id"
                 value={regEmail}
                 onChange={(e) => setRegEmail(e.target.value)}
                 required
@@ -865,13 +1110,13 @@ function LoginPageContent() {
               />
             </div>
 
-            {/* Class Cohort (Batches 24 & 25 only) */}
+            {/* Class Cohort (Batch 2024 TI24* strictly locked) */}
             <div>
               <label
                 htmlFor="reg-class-code"
                 className="block text-xs font-bold text-slate-600 uppercase tracking-wider mb-2"
               >
-                TI Class Cohort (Batch 2024 / 2025)
+                TI Class Cohort (Batch 2024 Only)
               </label>
               <select
                 id="reg-class-code"
@@ -887,18 +1132,27 @@ function LoginPageContent() {
                 ))}
               </select>
               <p className="text-[11px] text-slate-500 font-medium mt-1.5 ml-1">
-                Ongoing term: <strong>2026/2027 Gasal (Odd)</strong> — Batch 2024 is Semester 5, Batch 2025 is Semester 3. Even (Genap) follows after Gasal.
+                Locked to <strong>Batch 2024 (TI24*)</strong> · Ongoing term: <strong>2026/2027 Gasal (Semester 5)</strong>.
               </p>
             </div>
 
             {/* Password */}
             <div>
-              <label
-                htmlFor="reg-password"
-                className="block text-xs font-bold text-slate-600 uppercase tracking-wider mb-2"
-              >
-                Password
-              </label>
+              <div className="flex items-center justify-between mb-2">
+                <label
+                  htmlFor="reg-password"
+                  className="block text-xs font-bold text-slate-600 uppercase tracking-wider"
+                >
+                  Password
+                </label>
+                <span
+                  className={`text-[10px] font-bold ${
+                    regPassword.length >= 8 ? "text-emerald-600" : "text-slate-400"
+                  }`}
+                >
+                  {regPassword.length >= 8 ? "✓ 8+ characters" : "Minimum 8 characters"}
+                </span>
+              </div>
               <div className="relative">
                 <input
                   id="reg-password"
@@ -907,8 +1161,13 @@ function LoginPageContent() {
                   value={regPassword}
                   onChange={(e) => setRegPassword(e.target.value)}
                   required
+                  minLength={8}
                   autoComplete="new-password"
-                  className="w-full bg-[#F4F7FC] border border-slate-200 rounded-2xl px-4 py-3.5 pr-12 text-sm font-semibold text-[#0D1B3E] placeholder:text-slate-400 focus:outline-none focus:bg-white focus:border-[#0D1B3E] focus:ring-2 focus:ring-[#0D1B3E]/15 transition-all"
+                  className={`w-full bg-[#F4F7FC] border rounded-2xl px-4 py-3.5 pr-12 text-sm font-semibold text-[#0D1B3E] placeholder:text-slate-400 focus:outline-none focus:bg-white transition-all ${
+                    regPassword.length > 0 && regPassword.length < 8
+                      ? "border-amber-400 focus:border-amber-500 focus:ring-2 focus:ring-amber-200"
+                      : "border-slate-200 focus:border-[#0D1B3E] focus:ring-2 focus:ring-[#0D1B3E]/15"
+                  }`}
                 />
                 <button
                   type="button"
@@ -921,6 +1180,11 @@ function LoginPageContent() {
                   {renderEyeIcon(showRegPassword)}
                 </button>
               </div>
+              {regPassword.length > 0 && regPassword.length < 8 && (
+                <p className="text-[11px] text-amber-700 font-semibold mt-1.5 ml-1">
+                  Password must be at least 8 characters ({8 - regPassword.length} more needed).
+                </p>
+              )}
             </div>
 
             {/* Confirm Password */}
@@ -939,10 +1203,13 @@ function LoginPageContent() {
                   value={regConfirm}
                   onChange={(e) => setRegConfirm(e.target.value)}
                   required
+                  minLength={8}
                   autoComplete="new-password"
                   className={`w-full bg-[#F4F7FC] border rounded-2xl px-4 py-3.5 pr-12 text-sm font-semibold text-[#0D1B3E] placeholder:text-slate-400 focus:outline-none focus:bg-white transition-all ${
                     regConfirm && regConfirm !== regPassword
                       ? "border-red-400 focus:border-red-500 focus:ring-2 focus:ring-red-200"
+                      : regConfirm && regConfirm === regPassword && regPassword.length >= 8
+                      ? "border-emerald-400 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200"
                       : "border-slate-200 focus:border-[#0D1B3E] focus:ring-2 focus:ring-[#0D1B3E]/15"
                   }`}
                 />
@@ -960,6 +1227,11 @@ function LoginPageContent() {
               {regConfirm && regConfirm !== regPassword && (
                 <p className="text-[11px] text-red-600 font-semibold mt-1.5 ml-1">
                   Passwords do not match
+                </p>
+              )}
+              {regConfirm && regConfirm === regPassword && regPassword.length >= 8 && (
+                <p className="text-[11px] text-emerald-700 font-semibold mt-1.5 ml-1">
+                  ✓ Passwords match
                 </p>
               )}
             </div>
@@ -980,8 +1252,7 @@ function LoginPageContent() {
                 />
               </svg>
               <p className="text-[11px] text-sky-800 font-semibold leading-relaxed">
-                Self-registration creates a <strong>Student</strong> account. Lecturer and
-                Administrator accounts are provisioned by the system administrator only.
+                Self-registration creates a <strong>Batch 2024 Student</strong> account and stores your password securely hashed. Lecturer and Administrator accounts are provisioned by the admin only.
               </p>
             </div>
 
@@ -989,7 +1260,12 @@ function LoginPageContent() {
             <button
               id="register-submit-btn"
               type="submit"
-              disabled={loading || (!!regConfirm && regConfirm !== regPassword)}
+              disabled={
+                loading ||
+                !!regUniversityIdError ||
+                (regPassword.length > 0 && regPassword.length < 8) ||
+                (!!regConfirm && regConfirm !== regPassword)
+              }
               className="w-full bg-[#0D1B3E] hover:bg-[#1E2D5A] active:scale-[0.98] text-white font-bold py-3.5 rounded-2xl shadow-lg transition-all flex items-center justify-center gap-2 cursor-pointer mt-2 disabled:opacity-60 disabled:cursor-not-allowed"
             >
               {loading ? (
@@ -1010,22 +1286,57 @@ function LoginPageContent() {
                       d="M19 7.5v3m0 0v3m0-3h3m-3 0h-3m-2.25-4.125a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zM4 19.235v-.11a6.375 6.375 0 0112.75 0v.109A12.318 12.318 0 0110.374 21c-2.331 0-4.512-.645-6.374-1.766z"
                     />
                   </svg>
-                  <span>Register Student Account</span>
+                  <span>Register Batch 2024 Account</span>
                 </>
               )}
             </button>
           </form>
         )}
 
-        {/* ── Divider + Student Demo Biometric Quick-Login (STUDENT login view only) ── */}
+        {/* ── Divider + Multi-Student Batch 2024 Biometric / Autofill ID (STUDENT login view) ── */}
         {view === "login" && role === "STUDENT" && (
-          <div className="mt-1">
-            <div className="relative flex py-5 items-center">
+          <div className="mt-1 space-y-3">
+            <div className="relative flex py-4 items-center">
               <div className="flex-grow border-t border-slate-200" />
               <span className="flex-shrink mx-4 text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                Or Student Demo Access
+                Batch 2024 Quick Autofill
               </span>
               <div className="flex-grow border-t border-slate-200" />
+            </div>
+
+            {/* Select or cycle through any available Batch 2024 student */}
+            <div className="flex items-center gap-2">
+              <select
+                id="biometric-student-select"
+                aria-label="Select Batch 2024 student to autofill"
+                value={selectedStudentIdx}
+                onChange={(e) => {
+                  const idx = Number(e.target.value);
+                  setSelectedStudentIdx(idx);
+                  const chosen = batch2024Students[idx];
+                  if (chosen) {
+                    setLoginEmail(chosen.email);
+                    setLoginPassword(chosen.demoSeeded ? DEFAULT_DEMO_STUDENT_PASSWORD : "");
+                  }
+                }}
+                className="flex-1 min-w-0 bg-[#F4F7FC] border border-slate-200 rounded-xl px-3 py-2.5 text-xs font-bold text-[#0D1B3E] focus:outline-none focus:border-[#0D1B3E] cursor-pointer"
+              >
+                {batch2024Students.map((st, idx) => (
+                  <option key={st.universityId} value={idx}>
+                    {st.universityId} · {st.name} ({st.classCode})
+                  </option>
+                ))}
+              </select>
+              <button
+                id="cycle-student-autofill-btn"
+                type="button"
+                onClick={handleCycleAutofillStudent}
+                disabled={loading || batch2024Students.length <= 1}
+                title="Cycle to next Batch 2024 student"
+                className="shrink-0 px-3 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-[#0D1B3E] text-xs font-bold border border-slate-200 cursor-pointer disabled:opacity-50"
+              >
+                Next ↻
+              </button>
             </div>
 
             <button
@@ -1068,20 +1379,25 @@ function LoginPageContent() {
                 {biometricState === "scanning"
                   ? "Scanning Biometric ID…"
                   : biometricState === "verified"
-                  ? "Biometric Verified — Signing In…"
-                  : "Mock Biometric / Autofill ID"}
+                  ? activeAutofillStudent.demoSeeded
+                    ? "Biometric Verified — Signing In…"
+                    : "ID Autofilled — Enter Password"
+                  : `Mock Biometric / Autofill ID (${activeAutofillStudent.classCode})`}
               </span>
             </button>
 
-            <p className="text-center text-[11px] text-slate-500 font-medium mt-2.5">
-              Demo credentials:{" "}
-              <span className="font-mono text-slate-700 font-semibold">
-                {STUDENT_DEMO_CREDENTIALS.email}
+            <p className="text-center text-[11px] text-slate-500 font-medium">
+              Selected:{" "}
+              <span className="font-mono text-slate-700 font-bold">
+                {activeAutofillStudent.universityId}
               </span>{" "}
-              /{" "}
+              ·{" "}
               <span className="font-mono text-slate-700 font-semibold">
-                {STUDENT_DEMO_CREDENTIALS.password}
+                {activeAutofillStudent.email}
               </span>
+              {activeAutofillStudent.demoSeeded
+                ? " (demo pw: password)"
+                : " (uses personal password)"}
             </p>
           </div>
         )}

@@ -88,6 +88,7 @@ public class DatabaseSeeder {
 
         // Backfill existing registered students missing a classCode (such as fatima / saafa@gmail.com) to TI24T
         int backfilledClassCount = backfillMissingStudentClassCodes("TI24T");
+        backfillBatch2024UniversityIds();
 
         String johnId = student1.id.toString();
         String mayaId = student2.id.toString();
@@ -102,7 +103,9 @@ public class DatabaseSeeder {
             }
         }
 
-        // 2. Seed Existing Demo Subjects (preserved for Lecturer Shafa & Lecturer Tariq flows)
+        // 2. Archive legacy non-TI demo subjects (kept read-only in prior 2024/2025 Gasal term
+        //    so they never clutter the active 2026/2027 Gasal Batch 2024 TI curriculum).
+        String legacyArchivedPeriod = "2024/2025 Gasal";
         Subject cs402 = ensureSubject(
                 "CS-402",
                 "Advanced Algorithm Analysis",
@@ -111,8 +114,8 @@ public class DatabaseSeeder {
                 "Class A",
                 "Mon & Wed · 10:00 – 11:30 AM",
                 Arrays.asList(johnId, mayaId, liamId),
-                ClassCohortService.DEFAULT_ACTIVE_PERIOD,
-                true,
+                legacyArchivedPeriod,
+                false,
                 List.of(),
                 "MONDAY",
                 "10:00",
@@ -128,8 +131,8 @@ public class DatabaseSeeder {
                 "Class B",
                 "Tue & Thu · 01:30 – 03:00 PM",
                 Arrays.asList(johnId, sofiaId),
-                ClassCohortService.DEFAULT_ACTIVE_PERIOD,
-                true,
+                legacyArchivedPeriod,
+                false,
                 List.of(),
                 "TUESDAY",
                 "13:30",
@@ -145,8 +148,8 @@ public class DatabaseSeeder {
                 "Class A",
                 "Tue & Thu · 02:00 – 03:30 PM",
                 Arrays.asList(johnId, mayaId, liamId),
-                ClassCohortService.DEFAULT_ACTIVE_PERIOD,
-                true,
+                legacyArchivedPeriod,
+                false,
                 List.of(),
                 "TUESDAY",
                 "14:00",
@@ -162,8 +165,8 @@ public class DatabaseSeeder {
                 "Class E",
                 "Thu · 03:30 – 05:00 PM",
                 Arrays.asList(mayaId, sofiaId),
-                ClassCohortService.DEFAULT_ACTIVE_PERIOD,
-                true,
+                legacyArchivedPeriod,
+                false,
                 List.of(),
                 "THURSDAY",
                 "15:30",
@@ -616,11 +619,11 @@ public class DatabaseSeeder {
         // 3. Seed Multiple Class Sessions per Demo Subject
         Instant now = Instant.now();
 
-        // Lecturer Shafa — CS-402 (3 past + 1 live broadcast)
+        // Lecturer Shafa — CS-402 (archived historical sessions only; close any old demo live session)
         ClassSession cs402S1 = ensureSession(cs402, "ATTEND-CS402-01", now.minus(Duration.ofDays(9)), false);
         ClassSession cs402S2 = ensureSession(cs402, "ATTEND-CS402-02", now.minus(Duration.ofDays(5)), false);
         ClassSession cs402S3 = ensureSession(cs402, "ATTEND-CS402-03", now.minus(Duration.ofDays(2)), false);
-        ensureSession(cs402, "ATTEND-CS402-LIVE", now.minus(Duration.ofMinutes(10)), true);
+        closeLegacyLiveSession("ATTEND-CS402-LIVE", now);
 
         // Lecturer Shafa — CS-410
         ClassSession cs410S1 = ensureSession(cs410, "ATTEND-CS410-01", now.minus(Duration.ofDays(8)), false);
@@ -631,17 +634,12 @@ public class DatabaseSeeder {
         ClassSession physS1 = ensureSession(phys405, "ATTEND-PHYS405-01", now.minus(Duration.ofDays(10)), false);
         ClassSession physS2 = ensureSession(phys405, "ATTEND-PHYS405-02", now.minus(Duration.ofDays(6)), false);
         ClassSession physS3 = ensureSession(phys405, "ATTEND-PHYS405-03", now.minus(Duration.ofDays(2)), false);
-        ClassSession oldPhysLive = ClassSession.find("qrCodePayload", "ATTEND-PHYS405-LIVE").firstResult();
-        if (oldPhysLive != null && oldPhysLive.isActive) {
-            oldPhysLive.isActive = false;
-            oldPhysLive.closedAt = now.minus(Duration.ofHours(3));
-            oldPhysLive.update();
-        }
+        closeLegacyLiveSession("ATTEND-PHYS405-LIVE", now);
 
-        // Lecturer Tariq — HIST-204
+        // Lecturer Tariq — HIST-204 (archived historical sessions only; close any old demo live session)
         ClassSession histS1 = ensureSession(hist204, "ATTEND-HIST204-01", now.minus(Duration.ofDays(8)), false);
         ClassSession histS2 = ensureSession(hist204, "ATTEND-HIST204-02", now.minus(Duration.ofDays(3)), false);
-        ensureSession(hist204, "ATTEND-HIST204-LIVE", now.minus(Duration.ofMinutes(7)), true);
+        closeLegacyLiveSession("ATTEND-HIST204-LIVE", now);
 
         // 4. Seed Attendance Records (idempotent by studentId + sessionId)
         ensureAttendance(johnId, cs402S1, "PRESENT", 3);
@@ -669,12 +667,51 @@ public class DatabaseSeeder {
         ensureAttendance(sofiaId, histS1, "PRESENT", 6);
         ensureAttendance(sofiaId, histS2, "PRESENT", 4);
 
+        archiveLegacyNonTiSubjects();
+
         long totalSubjects = Subject.count();
         System.out.println("AttendSmart DatabaseSeeder ready: admin=" + admin.email
                 + ", activePeriod=" + classCohortService.getActivePeriod()
                 + ", totalSubjects=" + totalSubjects
                 + ", backfilledStudents=" + backfilledClassCount
                 + ", syncedStudents=" + syncedStudents + ".");
+    }
+
+    private void closeLegacyLiveSession(String qrCodePayload, Instant now) {
+        ClassSession existing = ClassSession.find("qrCodePayload", qrCodePayload).firstResult();
+        if (existing != null && existing.isActive) {
+            existing.isActive = false;
+            existing.closedAt = now.minus(Duration.ofHours(2));
+            existing.update();
+        }
+    }
+
+    /**
+     * Archives any legacy dummy/non-TI subjects without Batch 2024 (TI24*) class cohorts
+     * (e.g., CS-402, CS-410, PHYS-405, HIST-204, CS-422, TI-301) into 2024/2025 Gasal
+     * so the active 2026/2027 Gasal view shows only real Universitas Nusa Putra Batch 2024 TI classes.
+     */
+    private void archiveLegacyNonTiSubjects() {
+        List<Subject> allSubjects = Subject.listAll();
+        for (Subject s : allSubjects) {
+            boolean hasBatch24Cohort = s.classCodes != null && s.classCodes.stream()
+                    .anyMatch(c -> classCohortService.parseClassCode(c) != null);
+            if (!hasBatch24Cohort) {
+                boolean changed = false;
+                if (!"2024/2025 Gasal".equalsIgnoreCase(s.academicPeriod)) {
+                    s.academicPeriod = "2024/2025 Gasal";
+                    changed = true;
+                }
+                if (s.activePeriod) {
+                    s.activePeriod = false;
+                    changed = true;
+                }
+                if (changed) {
+                    s.update();
+                }
+                classCohortService.syncOfferingsForSubject(s);
+            }
+        }
     }
 
     /**
@@ -709,8 +746,8 @@ public class DatabaseSeeder {
     }
 
     /**
-     * Migrates any previously seeded non-TI (SI/TK/DS) or non-24/25 (TI23T) student accounts
-     * into valid TI batch 25 cohorts (TI25T / TI25I) so all cohorts are strictly TI batches 24 & 25.
+     * Leaves any existing TI25* records untouched (hidden from active Batch 2024 lists) and
+     * migrates only truly legacy non-TI or invalid cohorts into TI24T / TI24I.
      */
     private void migrateLegacyAndNonTiStudents() {
         List<User> students = User.list("role", "STUDENT");
@@ -718,9 +755,12 @@ public class DatabaseSeeder {
             if (u.classCode == null || u.classCode.isBlank()) {
                 continue;
             }
-            if (classCohortService.parseClassCode(u.classCode) == null) {
-                String codeUpper = u.classCode.trim().toUpperCase();
-                u.classCode = (codeUpper.startsWith("TK") || codeUpper.equals("TI23T")) ? "TI25T" : "TI25I";
+            String codeUpper = u.classCode.trim().toUpperCase();
+            if (codeUpper.matches("^TI25[A-Z]$")) {
+                continue;
+            }
+            if (classCohortService.parseClassCode(codeUpper) == null) {
+                u.classCode = (codeUpper.startsWith("TK") || codeUpper.equals("TI23T")) ? "TI24T" : "TI24I";
                 u.update();
             }
         }
@@ -741,6 +781,50 @@ public class DatabaseSeeder {
             }
         }
         return updated;
+    }
+
+    /**
+     * Assigns deterministic Batch 2024 University IDs (NIM format: 20240040001+) to all
+     * existing Batch 2024 (TI24*) students that do not have a universityId yet.
+     */
+    private void backfillBatch2024UniversityIds() {
+        List<User> students = User.list("role", "STUDENT");
+        java.util.Set<String> usedIds = new java.util.HashSet<>();
+        for (User s : students) {
+            if (s.universityId != null && !s.universityId.isBlank()) {
+                usedIds.add(s.universityId.trim().toUpperCase());
+            }
+        }
+
+        // Preferred canonical Batch 2024 IDs for core seeded students
+        java.util.Map<String, String> preferred = java.util.Map.of(
+                "student@attendsmart.com", "20240040001",
+                "maya.patel@attendsmart.com", "20240040002",
+                "raka.pratama@attendsmart.edu", "20240040003",
+                "liam.nguyen@attendsmart.com", "20240040004",
+                "alya.putri@attendsmart.edu", "20240040005",
+                "daniel.kim@attendsmart.edu", "20240040006"
+        );
+
+        int nextSeq = 10;
+        for (User s : students) {
+            if (s.universityId != null && !s.universityId.isBlank()) {
+                continue;
+            }
+            if (classCohortService.parseClassCode(s.classCode) == null) {
+                continue;
+            }
+            String emailLower = s.email != null ? s.email.trim().toLowerCase() : "";
+            String candidate = preferred.get(emailLower);
+            if (candidate == null || usedIds.contains(candidate)) {
+                do {
+                    candidate = String.format("2024004%04d", nextSeq++);
+                } while (usedIds.contains(candidate));
+            }
+            s.universityId = candidate;
+            s.update();
+            usedIds.add(candidate);
+        }
     }
 
     private User ensureUser(String name, String email, String rawPassword, String role, boolean mustChangePassword, String classCode) {
@@ -861,6 +945,7 @@ public class DatabaseSeeder {
             if (changed) {
                 existing.update();
             }
+            classCohortService.syncOfferingsForSubject(existing);
             return existing;
         }
 
@@ -882,6 +967,7 @@ public class DatabaseSeeder {
         subject.lecturerNote = lecturerNote;
         subject.enrolledStudentIds = new ArrayList<>(initialRoster);
         subject.persist();
+        classCohortService.syncOfferingsForSubject(subject);
         return subject;
     }
 

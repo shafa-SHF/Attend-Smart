@@ -8,9 +8,10 @@ import org.bson.codecs.pojo.annotations.BsonIgnore;
 public class User extends PanacheMongoEntity {
     public String name;
     public String email;
+    public String universityId; // Batch 2024 University ID / NIM (e.g., 20240040001)
     public String passwordHash;
     public String role; // STUDENT, LECTURER, ADMIN
-    public String classCode; // Batches 24 & 25 only (e.g., TI24T, TI25T)
+    public String classCode; // Batch 2024 TI cohorts only (e.g., TI24T, TI24I)
     public boolean mustChangePassword;
 
     /**
@@ -49,5 +50,12 @@ public class User extends PanacheMongoEntity {
 
     public static User findByEmail(String email) {
         return find("email", email).firstResult();
+    }
+
+    public static User findByUniversityId(String universityId) {
+        if (universityId == null || universityId.isBlank()) {
+            return null;
+        }
+        return find("universityId", universityId.trim().toUpperCase()).firstResult();
     }
 }

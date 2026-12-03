@@ -74,72 +74,74 @@ export default function Header() {
   const navItems = NAV_MAP[role] ?? [];
 
   return (
-    <header className="w-full bg-white border-b border-slate-200 py-0 px-5 sm:px-7 flex items-center justify-between z-40 select-none shadow-sm sticky top-0 h-14">
-
-      {/* ── Left: Logo ─────────────────────────────────────── */}
-      <button
-        onClick={handleLogoClick}
-        className="flex items-center gap-2 cursor-pointer focus:outline-none group"
-        aria-label="Go to dashboard"
-      >
-        <svg
-          className="w-7 h-7 text-[#0D1B3E] group-hover:scale-110 transition-transform"
-          fill="none" stroke="currentColor" strokeWidth="2.2" viewBox="0 0 24 24"
+    <header className="w-full bg-white border-b border-slate-200 z-40 select-none shadow-sm sticky top-0 h-16">
+      <div className="max-w-5xl w-full h-full mx-auto px-5 sm:px-8 flex items-center justify-between gap-3">
+        {/* ── Left: Logo ─────────────────────────────────────── */}
+        <button
+          onClick={handleLogoClick}
+          className="flex items-center gap-2.5 cursor-pointer focus:outline-none group shrink-0"
+          aria-label="Go to dashboard"
         >
-          <path
-            strokeLinecap="round" strokeLinejoin="round"
-            d="M12 14l9-5-9-5-9 5 9 5zm0 0l6.16-3.422a12.083 12.083 0 01.665 6.479A11.952 11.952 0 0012 20.055a11.952 11.952 0 00-6.824-2.998 12.078 12.078 0 01.665-6.479L12 14zm-4 6v-7.5l4-2.222"
-          />
-        </svg>
-        <span className="text-[15px] font-extrabold tracking-tight text-[#0D1B3E]">
-          AttendSmart
-        </span>
-      </button>
+          <svg
+            className="w-7 h-7 text-[#0D1B3E] group-hover:scale-105 transition-transform shrink-0"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.2"
+            viewBox="0 0 24 24"
+          >
+            <path
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              d="M12 14l9-5-9-5-9 5 9 5zm0 0l6.16-3.422a12.083 12.083 0 01.665 6.479A11.952 11.952 0 0012 20.055a11.952 11.952 0 00-6.824-2.998 12.078 12.078 0 01.665-6.479L12 14zm-4 6v-7.5l4-2.222"
+            />
+          </svg>
+          <span className="text-base font-extrabold tracking-tight text-[#0D1B3E]">
+            AttendSmart
+          </span>
+        </button>
 
-      {/* ── Right: Nav links + Profile bubble ───────────────── */}
-      <div className="flex items-center gap-1.5">
-
-        {/* Nav pills — always visible */}
-        {navItems.length > 0 && (
-          <>
-            <nav className="flex items-center gap-0.5" aria-label="Main navigation">
-              {navItems.map((item) => {
-                const isActive =
-                  pathname === item.route ||
-                  pathname.startsWith(item.route + "/");
-                return (
-                  <button
-                    key={item.label}
-                    id={`nav-${item.label.toLowerCase()}`}
-                    onClick={() => router.push(item.route)}
-                    title={item.label}
-                    className={`
-                      flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold
-                      transition-all duration-150 cursor-pointer whitespace-nowrap
-                      ${isActive
-                        ? "bg-[#0D1B3E] text-white shadow-sm"
-                        : "text-slate-500 hover:text-[#0D1B3E] hover:bg-slate-100"
-                      }
-                    `}
-                  >
-                    <svg
-                      className="w-[18px] h-[18px] shrink-0"
-                      fill="none" stroke="currentColor" strokeWidth="2.2" viewBox="0 0 24 24"
+        {/* ── Right: Nav links + Profile bubble ───────────────── */}
+        <div className="flex items-center gap-1.5">
+          {navItems.length > 0 && (
+            <>
+              <nav className="flex items-center gap-1" aria-label="Main navigation">
+                {navItems.map((item) => {
+                  const isActive =
+                    pathname === item.route ||
+                    pathname.startsWith(item.route + "/");
+                  return (
+                    <button
+                      key={item.label}
+                      id={`nav-${item.label.toLowerCase()}`}
+                      onClick={() => router.push(item.route)}
+                      title={item.label}
+                      className={`flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs font-bold transition-all duration-150 cursor-pointer whitespace-nowrap ${
+                        isActive
+                          ? "bg-[#0D1B3E] text-white shadow-sm"
+                          : "text-slate-500 hover:text-[#0D1B3E] hover:bg-slate-100"
+                      }`}
                     >
-                      <path strokeLinecap="round" strokeLinejoin="round" d={item.d} />
-                    </svg>
-                    <span className="hidden xs:inline sm:inline">{item.label}</span>
-                  </button>
-                );
-              })}
-            </nav>
+                      <svg
+                        className="w-4 h-4 shrink-0"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.2"
+                        viewBox="0 0 24 24"
+                      >
+                        <path strokeLinecap="round" strokeLinejoin="round" d={item.d} />
+                      </svg>
+                      <span className="hidden xs:inline sm:inline">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </nav>
 
-            {/* Thin divider */}
-            <div className="w-px h-6 bg-slate-200 mx-1.5 shrink-0" />
-          </>
-        )}
+              <div className="w-px h-6 bg-slate-200 mx-1.5 shrink-0" />
+            </>
+          )}
 
-        <ProfileMenu />
+          <ProfileMenu />
+        </div>
       </div>
     </header>
   );

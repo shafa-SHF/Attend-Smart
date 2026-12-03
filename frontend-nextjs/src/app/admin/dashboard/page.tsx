@@ -5,7 +5,18 @@ import { useRouter } from "next/navigation";
 import { usersApi, attendanceApi, sessionsApi, subjectsApi } from "@/lib/api";
 import ProfileMenu from "@/components/ProfileMenu";
 import ClassRosterSelector, { summarizeEnrolledClasses } from "@/components/ClassRosterSelector";
-import { ACADEMIC_PERIODS, SUPPORTED_CLASS_OPTIONS, getTermStatus } from "@/lib/classCohorts";
+import {
+  ACADEMIC_PERIODS,
+  ACTIVE_ACADEMIC_PERIOD,
+  ADMIN_ASSIGNABLE_TERMS,
+  BATCH_FILTER_OPTIONS,
+  SUPPORTED_CLASS_OPTIONS,
+  computeSemesterForPeriod,
+  formatOfferingBadge,
+  getTermStatus,
+  parseClassDetails,
+} from "@/lib/classCohorts";
+import type { Batch2024FilterValue } from "@/lib/classCohorts";
 import type { UserProfile, SystemStats, ClassSession, AttendanceRecord, Subject } from "@/lib/api";
 
 const ROLE_COLORS: Record<string, string> = {
@@ -58,6 +69,8 @@ export default function AdminDashboard() {
   const [editSubjFloor, setEditSubjFloor] = useState("Floor 2");
   const [editSubjRoom, setEditSubjRoom] = useState("Class A");
   const [editSubjSchedule, setEditSubjSchedule] = useState("");
+  const [editSubjBatchCodes, setEditSubjBatchCodes] = useState<string[]>([]);
+  const [editSubjSemester, setEditSubjSemester] = useState<string>("AUTO");
   const [savingSubject, setSavingSubject] = useState(false);
   const [editSubjError, setEditSubjError] = useState("");
 
@@ -66,6 +79,9 @@ export default function AdminDashboard() {
   const [newSubjCode, setNewSubjCode] = useState("");
   const [newSubjName, setNewSubjName] = useState("");
   const [newSubjLecturerId, setNewSubjLecturerId] = useState("");
+  const [newSubjTerm, setNewSubjTerm] = useState<string>(ACTIVE_ACADEMIC_PERIOD);
+  const [newSubjBatchCodes, setNewSubjBatchCodes] = useState<string[]>(["TI24T"]);
+  const [newSubjSemester, setNewSubjSemester] = useState<string>("AUTO");
   const [newSubjFloor, setNewSubjFloor] = useState("Floor 2");
   const [newSubjRoom, setNewSubjRoom] = useState("Class A");
   const [newSubjScheduleDays, setNewSubjScheduleDays] = useState("");
@@ -89,6 +105,7 @@ export default function AdminDashboard() {
   const [editName, setEditName] = useState("");
   const [editRole, setEditRole] = useState("");
   const [editClassCode, setEditClassCode] = useState("");
+  const [editTempPassword, setEditTempPassword] = useState("");
   const [saving, setSaving] = useState(false);
 
   // Delete confirmation
@@ -98,7 +115,8 @@ export default function AdminDashboard() {
   // Filter
   const [filter, setFilter] = useState<"ALL" | "STUDENT" | "LECTURER" | "ADMIN">("ALL");
   const [search, setSearch] = useState("");
-  const [subjectPeriodFilter, setSubjectPeriodFilter] = useState<string>("ALL");
+  const [subjectPeriodFilter, setSubjectPeriodFilter] = useState<string>(ACTIVE_ACADEMIC_PERIOD);
+  const [subjectBatchFilter, setSubjectBatchFilter] = useState<Batch2024FilterValue>("ALL");
 
   const [isMounted, setIsMounted] = useState(false);
   useEffect(() => setIsMounted(true), []);
@@ -155,10 +173,15 @@ export default function AdminDashboard() {
     setEditName(user.name);
     setEditRole(user.role);
     setEditClassCode(user.classCode || "");
+    setEditTempPassword("");
   };
 
   const handleSaveEdit = async () => {
     if (!editUser) return;
+    if (editTempPassword && editTempPassword.length < 8) {
+      alert("Temporary password must be at least 8 characters.");
+      return;
+    }
     setSaving(true);
     try {
       const payload: { name?: string; role?: string; classCode?: string } = {
@@ -168,13 +191,21 @@ export default function AdminDashboard() {
       if (editRole === "STUDENT" && editClassCode) {
         payload.classCode = editClassCode;
       }
-      const updated = await usersApi.update(editUser.id, payload);
+      let updated = await usersApi.update(editUser.id, payload);
+      if (editTempPassword) {
+        updated = await usersApi.resetPassword(editUser.id, editTempPassword);
+      }
       setUsers((prev) => prev.map((u) => (u.id === updated.id ? updated : u)));
       if (editRole === "STUDENT" && editClassCode) {
         subjectsApi.list().then(setSubjects).catch(() => {});
       }
       setEditUser(null);
-      showToast(`Updated ${updated.name}${updated.classCode ? ` (${updated.classCode})` : ""}.`);
+      setEditTempPassword("");
+      showToast(
+        `Updated ${updated.name}${updated.classCode ? ` (${updated.classCode})` : ""}${
+          editTempPassword ? " & issued new temporary password" : ""
+        }.`
+      );
     } catch (err: any) {
       alert(err.message);
     } finally {
@@ -206,9 +237,25 @@ export default function AdminDashboard() {
   });
 
   const studentUsers = users.filter((u) => u.role === "STUDENT");
-  const lecturerUsers = users.filter((u) => u.role === "LECTURER");
+  const lecturerUsers = users
+    .filter((u) => u.role === "LECTURER")
+    .sort((a, b) => {
+      const aReal = a.email.toLowerCase().endsWith("@nusaputra.ac.id") ? 0 : 1;
+      const bReal = b.email.toLowerCase().endsWith("@nusaputra.ac.id") ? 0 : 1;
+      if (aReal !== bReal) return aReal - bReal;
+      return a.name.localeCompare(b.name);
+    });
   const studentCount = studentUsers.length;
   const lecturerCount = lecturerUsers.length;
+
+  const toggleBatchCode = (
+    code: string,
+    setter: React.Dispatch<React.SetStateAction<string[]>>
+  ) => {
+    setter((prev) =>
+      prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]
+    );
+  };
 
   const openEditSubjectModal = (subj: Subject) => {
     setEditSubject(subj);
@@ -217,6 +264,12 @@ export default function AdminDashboard() {
     setEditSubjFloor(subj.defaultFloor || "Floor 2");
     setEditSubjRoom(subj.defaultRoom || "Class A");
     setEditSubjSchedule(subj.schedule || "");
+    const existingCodes =
+      subj.classCodes && subj.classCodes.length > 0
+        ? subj.classCodes.filter((c) => !!parseClassDetails(c))
+        : (subj.offerings || []).filter((o) => o.batchYear === 2024).map((o) => o.batchCode);
+    setEditSubjBatchCodes(Array.from(new Set(existingCodes)));
+    setEditSubjSemester(subj.semesterNumber ? String(subj.semesterNumber) : "AUTO");
     setEditSubjError("");
   };
 
@@ -236,10 +289,21 @@ export default function AdminDashboard() {
         defaultFloor: editSubjFloor,
         defaultRoom: editSubjRoom,
         schedule: editSubjSchedule.trim(),
+        batchCodes: editSubjBatchCodes,
+        semesterNumber:
+          editSubjSemester !== "AUTO" && Number(editSubjSemester) > 0
+            ? Number(editSubjSemester)
+            : undefined,
       });
       setSubjects((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
       setEditSubject(null);
-      showToast(`Assigned ${updated.code} to ${updated.lecturerName || "selected lecturer"}.`);
+      const cohortSummary =
+        updated.classCodes && updated.classCodes.length > 0
+          ? ` (${updated.classCodes.join(", ")})`
+          : "";
+      showToast(
+        `Assigned ${updated.code}${cohortSummary} to ${updated.lecturerName || "selected lecturer"}.`
+      );
     } catch (err: any) {
       setEditSubjError(err?.message || "Failed to update subject.");
     } finally {
@@ -263,6 +327,9 @@ export default function AdminDashboard() {
     setNewSubjCode("");
     setNewSubjName("");
     setNewSubjLecturerId(lecturerUsers[0]?.id || "");
+    setNewSubjTerm(ACTIVE_ACADEMIC_PERIOD);
+    setNewSubjBatchCodes(["TI24T"]);
+    setNewSubjSemester("AUTO");
     setNewSubjFloor("Floor 2");
     setNewSubjRoom("Class A");
     setNewSubjScheduleDays("");
@@ -288,6 +355,12 @@ export default function AdminDashboard() {
         code: newSubjCode.trim().toUpperCase(),
         name: newSubjName.trim(),
         lecturerId: newSubjLecturerId,
+        academicTerm: newSubjTerm,
+        batchCodes: newSubjBatchCodes,
+        semesterNumber:
+          newSubjSemester !== "AUTO" && Number(newSubjSemester) > 0
+            ? Number(newSubjSemester)
+            : undefined,
         defaultFloor: newSubjFloor,
         defaultRoom: newSubjRoom,
         schedule: combinedNewSubjSchedule,
@@ -297,7 +370,15 @@ export default function AdminDashboard() {
         [...prev, created].sort((a, b) => a.code.localeCompare(b.code))
       );
       setShowCreateSubjectModal(false);
-      showToast(`Created ${created.code} (${created.name}) assigned to ${created.lecturerName || "lecturer"}.`);
+      const cohortSummary =
+        created.classCodes && created.classCodes.length > 0
+          ? ` for ${created.classCodes.join(", ")}`
+          : "";
+      showToast(
+        `Created ${created.code}${cohortSummary} (${created.academicTerm || newSubjTerm}) assigned to ${
+          created.lecturerName || "lecturer"
+        }.`
+      );
     } catch (err: any) {
       setCreateSubjError(err?.message || "Failed to create subject.");
     } finally {
@@ -361,67 +442,72 @@ export default function AdminDashboard() {
   return (
     <div className="flex-1 flex flex-col min-h-screen bg-[#070E1F] text-white select-none pb-24">
 
-      {/* Top Navigation Header */}
-      <header className="bg-[#0D1B3E] border-b border-slate-800 sticky top-0 z-30 shadow-lg">
-        <div className="max-w-7xl mx-auto px-6 py-3 flex items-center justify-between">
+      {/* Top Navigation Header (Aligned to shared h-16 / max-w-5xl grid) */}
+      <header className="w-full bg-[#0D1B3E] border-b border-slate-800 sticky top-0 z-40 shadow-lg h-16">
+        <div className="max-w-5xl w-full h-full mx-auto px-5 sm:px-8 flex items-center justify-between gap-3">
           {/* Branding */}
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div className="w-7 h-7 rounded-lg bg-amber-500/20 border border-amber-500/30 flex items-center justify-center shrink-0">
               <svg className="w-4 h-4 text-amber-400" fill="none" stroke="currentColor" strokeWidth="2.2" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z" />
               </svg>
             </div>
-            <div>
-              <span className="text-sm font-extrabold text-white">AttendSmart</span>
-              <span className="ml-2 text-[10px] font-bold text-amber-400 uppercase tracking-widest">Admin</span>
+            <div className="flex items-center gap-2">
+              <span className="text-base font-extrabold tracking-tight text-white">AttendSmart</span>
+              <span className="text-[10px] font-extrabold text-amber-300 bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 rounded-full uppercase tracking-wider">
+                Admin
+              </span>
             </div>
           </div>
 
-          {/* Right Nav Links + Admin Badge */}
-          <div className="flex items-center gap-1">
-            {[
-              { label: "Dashboard", tab: "dashboard" as const },
-              { label: "Subjects", tab: "subjects" as const },
-              { label: "Users", tab: "users" as const },
-              { label: "Check-ins", tab: "checkins" as const },
-            ].map((item) => (
-              <button
-                key={item.label}
-                onClick={() => setActiveTab(item.tab)}
-                className={`px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
-                  activeTab === item.tab
-                    ? "bg-white text-[#0D1B3E]"
-                    : "text-slate-400 hover:text-white hover:bg-slate-700"
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
-            <div className="ml-3 pl-3 border-l border-slate-700">
-              <ProfileMenu dark />
-            </div>
+          {/* Right Nav Links + Profile Menu */}
+          <div className="flex items-center gap-1.5">
+            <nav className="flex items-center gap-1" aria-label="Admin navigation">
+              {[
+                { label: "Dashboard", tab: "dashboard" as const },
+                { label: "Subjects", tab: "subjects" as const },
+                { label: "Users", tab: "users" as const },
+                { label: "Check-ins", tab: "checkins" as const },
+              ].map((item) => (
+                <button
+                  key={item.label}
+                  onClick={() => setActiveTab(item.tab)}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer whitespace-nowrap ${
+                    activeTab === item.tab
+                      ? "bg-white text-[#0D1B3E] shadow-sm"
+                      : "text-slate-400 hover:text-white hover:bg-slate-800"
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </nav>
+            <div className="w-px h-6 bg-slate-700 mx-1.5 shrink-0" />
+            <ProfileMenu dark />
           </div>
         </div>
+      </header>
 
-        {/* Sub-bar title */}
-        <div className="border-t border-slate-800 px-6 py-3 flex items-center justify-between max-w-7xl mx-auto">
+      <main className="max-w-[740px] w-full mx-auto px-5 sm:px-8 py-6 sm:py-8 space-y-6">
+        {/* Unified Page Title Bar (Matches Student & Lecturer hierarchy) */}
+        <div className="flex items-end justify-between gap-3">
           <div>
-            <h1 className="text-sm font-extrabold text-white">Admin Console</h1>
-            <p className="text-[10px] text-slate-400 font-semibold">Welcome, {adminName}</p>
+            <h1 className="text-2xl font-extrabold tracking-tight text-white">Admin Console</h1>
+            <p className="text-xs font-semibold text-slate-400 mt-1">
+              Welcome, {adminName} · Manage Batch 2024 offerings, user accounts, and live sessions.
+            </p>
           </div>
           <button
             onClick={loadData}
-            className="w-8 h-8 rounded-xl bg-slate-800 border border-slate-700 flex items-center justify-center hover:bg-slate-700 transition-all cursor-pointer"
+            className="h-9 px-3 rounded-xl bg-slate-800 border border-slate-700 flex items-center gap-1.5 hover:bg-slate-700 text-xs font-bold text-slate-200 transition-all cursor-pointer shrink-0"
             title="Refresh data"
           >
             <svg className="w-4 h-4 text-slate-300" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" />
             </svg>
+            <span className="hidden sm:inline">Refresh</span>
           </button>
         </div>
-      </header>
-
-      <main className="max-w-[760px] w-full mx-auto px-4 py-6 space-y-6">
 
         {toast && (
           <div
@@ -453,10 +539,10 @@ export default function AdminDashboard() {
             { label: "Active Sessions", value: loading ? "—" : activeSessions.length, color: "text-emerald-400", icon: "📡" },
             { label: "Avg Attendance", value: loading ? "—" : `${stats?.avgAttendance ?? 0}%`, color: "text-amber-400", icon: "📊" },
           ].map((card) => (
-            <div key={card.label} className="bg-[#0D1B3E] border border-slate-800 rounded-2xl p-4 space-y-1">
+            <div key={card.label} className="bg-[#0D1B3E] border border-slate-800 rounded-2xl p-4 space-y-1.5">
               <p className="text-lg">{card.icon}</p>
-              <p className={`text-2xl font-black ${card.color}`}>{card.value}</p>
-              <p className="text-[9px] font-bold text-slate-500 uppercase tracking-widest">{card.label}</p>
+              <p className={`text-2xl font-black tracking-tight ${card.color}`}>{card.value}</p>
+              <p className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">{card.label}</p>
             </div>
           ))}
         </div>
@@ -465,55 +551,80 @@ export default function AdminDashboard() {
         {/* Active Sessions — Dashboard tab only */}
         {activeTab === 'dashboard' && activeSessions.length > 0 && (
           <div className="bg-[#0D1B3E] border border-slate-800 rounded-2xl p-5 space-y-3">
-            <h2 className="text-xs font-bold text-slate-400 uppercase tracking-widest">🔴 Live Sessions</h2>
-            {activeSessions.map((s) => (
-              <div key={s.id} className="flex items-center justify-between bg-emerald-900/20 border border-emerald-800/50 rounded-xl p-3">
-                <div>
-                  <p className="text-sm font-bold text-white">{s.courseName}</p>
-                  <p className="text-[9px] text-slate-400 font-mono mt-0.5">Ref: {s.qrCodePayload || s.id.slice(-8)} · {s.floor} · {s.room}</p>
+            <h2 className="text-xs font-extrabold text-slate-400 uppercase tracking-widest">Live Sessions ({activeSessions.length})</h2>
+            <div className="space-y-2.5">
+              {activeSessions.map((s) => (
+                <div
+                  key={s.id}
+                  className="flex items-center justify-between gap-4 bg-emerald-900/20 border border-emerald-800/50 rounded-2xl p-4"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <p className="text-sm font-extrabold text-white truncate">
+                      {s.courseCode ? `${s.courseCode} · ` : ""}{s.courseName}
+                    </p>
+                    <p className="text-[11px] text-slate-400 font-medium">
+                      {s.floor} · {s.room} · <span className="font-mono">Ref: {s.qrCodePayload || s.id.slice(-8)}</span>
+                    </p>
+                  </div>
+                  <span className="shrink-0 inline-flex items-center gap-1.5 text-[10px] font-extrabold text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-1 rounded-full uppercase tracking-wider">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                    LIVE
+                  </span>
                 </div>
-                <span className="flex items-center gap-1.5 text-[9px] font-bold text-emerald-400 uppercase">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-                  LIVE
-                </span>
-              </div>
-            ))}
+              ))}
+            </div>
           </div>
         )}
 
         {/* Subjects & Rosters Management Tab */}
         {activeTab === "subjects" && (
           <div id="subjects" className="bg-[#0D1B3E] border border-slate-800 rounded-2xl overflow-hidden shadow-lg">
-            <div className="p-5 border-b border-slate-800 flex items-center justify-between gap-3 flex-wrap">
-              <div>
-                <h2 className="text-sm font-extrabold text-white">Subjects &amp; Student Rosters</h2>
-                <p className="text-xs text-slate-400 mt-1">
-                  Only current active period (2026/2027 Gasal) subjects and rosters can be edited; past &amp; queued terms are read-only.
-                </p>
-              </div>
-              <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                <select
-                  aria-label="Filter subjects by academic period"
-                  value={subjectPeriodFilter}
-                  onChange={(e) => setSubjectPeriodFilter(e.target.value)}
-                  className="bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-white focus:outline-none cursor-pointer"
-                >
-                  <option value="ALL">All Periods ({subjects.length})</option>
-                  {ACADEMIC_PERIODS.map((p) => (
-                    <option key={p.value} value={p.value}>
-                      {p.label}
-                    </option>
-                  ))}
-                </select>
+            <div className="p-5 border-b border-slate-800 space-y-3">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div>
+                  <h2 className="text-sm font-extrabold text-white">Subjects, Batch 2024 Offerings &amp; Rosters</h2>
+                  <p className="text-xs text-slate-400 mt-1">
+                    Assign lecturers to Batch 2024 TI cohorts (TI24T / TI24I). Active 2026/2027 Gasal offerings are editable; past &amp; queued terms are read-only.
+                  </p>
+                </div>
                 <button
                   type="button"
                   id="add-subject-btn"
                   onClick={openCreateSubjectModal}
                   disabled={lecturerUsers.length === 0}
-                  className="px-3.5 py-2 rounded-xl bg-white text-[#0D1B3E] hover:bg-slate-100 text-xs font-bold cursor-pointer transition-all disabled:opacity-50"
+                  className="px-3.5 py-2 rounded-xl bg-white text-[#0D1B3E] hover:bg-slate-100 text-xs font-bold cursor-pointer transition-all disabled:opacity-50 shrink-0"
                 >
-                  + Add Active Subject
+                  + Add Subject / Offering
                 </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <select
+                  id="admin-subject-period-filter"
+                  aria-label="Filter subjects by academic period"
+                  value={subjectPeriodFilter}
+                  onChange={(e) => setSubjectPeriodFilter(e.target.value)}
+                  className="bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-white focus:outline-none cursor-pointer"
+                >
+                  {ACADEMIC_PERIODS.map((p) => (
+                    <option key={p.value} value={p.value}>
+                      {p.label}
+                    </option>
+                  ))}
+                  <option value="ALL">All Academic Terms ({subjects.length})</option>
+                </select>
+                <select
+                  id="admin-subject-batch-filter"
+                  aria-label="Filter subjects by Batch 2024 cohort"
+                  value={subjectBatchFilter}
+                  onChange={(e) => setSubjectBatchFilter(e.target.value as Batch2024FilterValue)}
+                  className="bg-slate-800 border border-slate-700 rounded-xl px-3 py-2 text-xs font-bold text-white focus:outline-none cursor-pointer"
+                >
+                  {BATCH_FILTER_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
 
@@ -524,11 +635,33 @@ export default function AdminDashboard() {
             ) : (
               <div className="divide-y divide-slate-800">
                 {subjects
-                  .filter(
-                    (subj) =>
+                  .filter((subj) => {
+                    const termMatches =
                       subjectPeriodFilter === "ALL" ||
-                      (subj.academicPeriod || "2026/2027 Gasal") === subjectPeriodFilter
-                  )
+                      (subj.academicTerm || subj.academicPeriod || ACTIVE_ACADEMIC_PERIOD) ===
+                        subjectPeriodFilter;
+                    if (!termMatches) return false;
+                    // Focus default view strictly on Batch 2024 TI (TI24*) offerings; hide legacy non-TI demo subjects
+                    const hasTi24Offering =
+                      (subj.offerings && subj.offerings.some((o) => o.batchYear === 2024)) ||
+                      (subj.classCodes && subj.classCodes.some((c) => !!parseClassDetails(c)));
+                    if (!hasTi24Offering) return false;
+                    if (subjectBatchFilter === "ALL") return true;
+                    const targetCode = subjectBatchFilter;
+                    if (
+                      subj.offerings &&
+                      subj.offerings.some((o) => o.batchCode.toUpperCase() === targetCode)
+                    ) {
+                      return true;
+                    }
+                    if (
+                      subj.classCodes &&
+                      subj.classCodes.some((c) => c.toUpperCase() === targetCode)
+                    ) {
+                      return true;
+                    }
+                    return false;
+                  })
                   .map((subj) => {
                     const classSummaries = summarizeEnrolledClasses(
                       subj.enrolledStudentIds || [],
@@ -536,6 +669,43 @@ export default function AdminDashboard() {
                     );
                     const termStatus = subj.termStatus ?? getTermStatus(subj.academicPeriod);
                     const isModifiable = termStatus === "ACTIVE";
+                    const resolvedTerm = subj.academicTerm || subj.academicPeriod || ACTIVE_ACADEMIC_PERIOD;
+                    const parity: "ODD" | "EVEN" =
+                      subj.termType || (resolvedTerm.toLowerCase().includes("genap") ? "EVEN" : "ODD");
+                    const offeringPills =
+                      subj.offerings && subj.offerings.length > 0
+                        ? subj.offerings
+                            .filter((o) => o.batchYear === 2024)
+                            .map((o) => ({
+                              key: o.id || `${subj.id}-${o.batchCode}`,
+                              label: formatOfferingBadge(
+                                o.batchCode,
+                                o.batchYear,
+                                o.termType ?? parity,
+                                o.semesterNumber
+                              ),
+                              batchYear: o.batchYear,
+                            }))
+                        : (subj.classCodes || [])
+                            .map((code) => {
+                              const details = parseClassDetails(code, resolvedTerm);
+                              if (!details) return null;
+                              const sem =
+                                computeSemesterForPeriod(code, resolvedTerm) ??
+                                subj.semesterNumber ??
+                                subj.semester ??
+                                null;
+                              return {
+                                key: `${subj.id}-${code}`,
+                                label: formatOfferingBadge(code, details.batchYear, parity, sem),
+                                batchYear: details.batchYear,
+                              };
+                            })
+                            .filter(
+                              (item): item is { key: string; label: string; batchYear: number } =>
+                                item !== null
+                            );
+
                     return (
                       <div
                         key={subj.id}
@@ -546,22 +716,37 @@ export default function AdminDashboard() {
                             <span className="font-mono text-[11px] font-bold text-amber-300 bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 rounded-md">
                               {subj.code}
                             </span>
-                            {subj.academicPeriod && (
-                              <span
-                                className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
-                                  isModifiable
-                                    ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
-                                    : termStatus === "QUEUED_AFTER_GASAL"
-                                    ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
-                                    : "bg-slate-700/60 text-slate-300 border-slate-600"
-                                }`}
-                              >
-                                {subj.academicPeriod}
-                                {subj.semester ? ` · Sem ${subj.semester}` : ""}
-                              </span>
-                            )}
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                                isModifiable
+                                  ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                                  : termStatus === "QUEUED_AFTER_GASAL"
+                                  ? "bg-amber-500/15 text-amber-300 border-amber-500/30"
+                                  : "bg-slate-700/60 text-slate-300 border-slate-600"
+                              }`}
+                            >
+                              {resolvedTerm}
+                            </span>
                             <p className="text-sm font-extrabold text-white truncate">{subj.name}</p>
                           </div>
+
+                          {offeringPills.length > 0 && (
+                            <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                              {offeringPills.map((pill) => (
+                                <span
+                                  key={pill.key}
+                                  className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-extrabold border ${
+                                    pill.batchYear === 2024
+                                      ? "bg-sky-500/15 text-sky-300 border-sky-500/30"
+                                      : "bg-indigo-500/15 text-indigo-300 border-indigo-500/30"
+                                  }`}
+                                >
+                                  {pill.label}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
                           <p className="text-xs text-slate-400 font-medium">
                             Lecturer: <span className="text-slate-200 font-semibold">{subj.lecturerName || "Assigned Lecturer"}</span>
                             {" · "}
@@ -571,7 +756,7 @@ export default function AdminDashboard() {
                           <div className="flex items-center gap-1.5 flex-wrap pt-1">
                             {classSummaries.length === 0 ? (
                               <span className="text-[11px] text-slate-400 font-semibold">
-                                {isModifiable ? "No classes enrolled" : "Read-only curriculum (not active)"}
+                                {isModifiable ? "No students enrolled yet" : "Read-only curriculum (not active)"}
                               </span>
                             ) : (
                               classSummaries.map((cs) => (
@@ -599,7 +784,7 @@ export default function AdminDashboard() {
                                 onClick={() => openEditSubjectModal(subj)}
                                 className="px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 text-xs font-bold cursor-pointer transition-all"
                               >
-                                Assign Lecturer
+                                Assign Lecturer &amp; Batches
                               </button>
                               <button
                                 type="button"
@@ -688,12 +873,12 @@ export default function AdminDashboard() {
                     </div>
                     <div className="min-w-0">
                       <p className="text-sm font-bold text-white truncate">{user.name}</p>
-                      <p className="text-[10px] text-slate-400 truncate">{user.email}</p>
+                      <p className="text-[11px] text-slate-400 truncate">{user.email}</p>
                     </div>
                   </div>
                   <div className="flex items-center gap-2 shrink-0 ml-2">
                     {user.classCode && (
-                      <span className="font-mono text-[10px] font-bold px-2 py-1 rounded-lg border bg-sky-500/15 text-sky-300 border-sky-500/30 uppercase">
+                      <span className="font-mono text-[10px] font-extrabold px-2.5 py-1 rounded-full border bg-sky-500/15 text-sky-300 border-sky-500/30 uppercase">
                         {user.classCode}
                         {user.currentSemester ? ` · Sem ${user.currentSemester}` : ""}
                       </span>
@@ -701,12 +886,12 @@ export default function AdminDashboard() {
                     {user.mustChangePassword && (
                       <span
                         title="Account must change its initial temporary password on next sign-in"
-                        className="text-[9px] font-bold px-2 py-1 rounded-lg border bg-amber-500/15 text-amber-300 border-amber-500/30 uppercase tracking-wider"
+                        className="text-[10px] font-extrabold px-2.5 py-1 rounded-full border bg-amber-500/15 text-amber-300 border-amber-500/30 uppercase tracking-wider"
                       >
                         Reset Req
                       </span>
                     )}
-                    <span className={`text-[9px] font-bold px-2.5 py-1 rounded-lg border uppercase tracking-wider ${ROLE_COLORS[user.role] || "bg-slate-700 text-slate-300 border-slate-600"}`}>
+                    <span className={`text-[10px] font-extrabold px-2.5 py-1 rounded-full border uppercase tracking-wider ${ROLE_COLORS[user.role] || "bg-slate-700 text-slate-300 border-slate-600"}`}>
                       {user.role.toLowerCase()}
                     </span>
                     <button
@@ -766,33 +951,35 @@ export default function AdminDashboard() {
                     </div>
 
                     {/* Details */}
-                    <div className="flex-1 space-y-1 min-w-0">
-                      <div className="flex items-center gap-2">
-                        <p className="text-sm font-bold text-white truncate">Student ID: <span className="font-mono text-xs">{rec.studentId.substring(0, 8)}...</span></p>
+                    <div className="flex-1 space-y-1.5 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-sm font-bold text-white truncate">
+                          {rec.studentName || `Student ${rec.studentId.substring(0, 8)}…`}
+                        </p>
                         {rec.status === "PRESENT" ? (
-                          <span className="bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 text-[9px] font-bold px-2 py-0.5 rounded uppercase tracking-wider">Present</span>
+                          <span className="shrink-0 bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[10px] font-extrabold px-2.5 py-1 rounded-full uppercase tracking-wider">Present</span>
                         ) : rec.status === "LATE" ? (
-                          <span className="bg-orange-500/20 text-orange-400 border border-orange-500/30 text-[9px] font-bold px-2 py-0.5 rounded uppercase tracking-wider">Late</span>
+                          <span className="shrink-0 bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[10px] font-extrabold px-2.5 py-1 rounded-full uppercase tracking-wider">Late</span>
                         ) : (
-                          <span className="bg-red-500/20 text-red-400 border border-red-500/30 text-[9px] font-bold px-2 py-0.5 rounded uppercase tracking-wider">{rec.status}</span>
+                          <span className="shrink-0 bg-red-500/20 text-red-300 border border-red-500/30 text-[10px] font-extrabold px-2.5 py-1 rounded-full uppercase tracking-wider">{rec.status}</span>
                         )}
                       </div>
                       
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] font-semibold text-slate-400">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-medium text-slate-400">
                         <span className="flex items-center gap-1">
-                          <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+                          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
                           {new Date(rec.timestamp).toLocaleString()}
                         </span>
                         {rec.location && (
                           <span className="flex items-center gap-1 text-sky-400">
-                            <svg className="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
+                            <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
                             {rec.location}
                           </span>
                         )}
                       </div>
-                      <div className="flex items-center gap-1 pt-0.5">
+                      <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
                         {rec.verificationMethods.map(m => (
-                          <span key={m} className="bg-slate-800 border border-slate-700 text-slate-300 text-[8px] font-bold px-1.5 py-0.5 rounded uppercase tracking-wider">{m}</span>
+                          <span key={m} className="bg-slate-800 border border-slate-700 text-slate-300 text-[10px] font-bold px-2 py-0.5 rounded-md uppercase tracking-wider">{m}</span>
                         ))}
                       </div>
                     </div>
@@ -899,7 +1086,7 @@ export default function AdminDashboard() {
         </div>
       )}
 
-      {/* Edit Subject / Assign Lecturer Modal */}
+      {/* Edit Subject / Assign Lecturer & Multi-Batch Cohorts Modal */}
       {editSubject && (
         <div
           id="edit-subject-modal"
@@ -910,18 +1097,18 @@ export default function AdminDashboard() {
         >
           <form
             onSubmit={handleSaveSubject}
-            className="bg-[#0D1B3E] border border-slate-700 rounded-3xl p-6 w-full max-w-md space-y-4 shadow-2xl"
+            className="bg-[#0D1B3E] border border-slate-700 rounded-3xl p-6 w-full max-w-md space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div>
               <span className="font-mono text-[11px] font-bold text-amber-400 uppercase">
-                {editSubject.code}
+                {editSubject.code} · {editSubject.academicTerm || editSubject.academicPeriod || ACTIVE_ACADEMIC_PERIOD}
               </span>
               <h3 className="text-base font-extrabold text-white mt-0.5">
-                Assign Lecturer &amp; Edit Subject
+                Assign Lecturer &amp; Batch 2024 Classes
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
-                Changes take effect immediately on the assigned lecturer&apos;s dashboard.
+                Assign this subject to Batch 2024 TI cohorts (TI24T / TI24I). Changes update offerings and active enrollments immediately.
               </p>
             </div>
 
@@ -951,6 +1138,96 @@ export default function AdminDashboard() {
                   </option>
                 ))}
               </select>
+            </div>
+
+            {/* Batch 2024 (Active) and Semester */}
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <span className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">
+                  Active Batch
+                </span>
+                <div className="w-full bg-slate-800/70 border border-slate-700 rounded-xl px-3 py-2.5 text-xs font-bold text-sky-300">
+                  Batch 2024 (TI24*)
+                </div>
+              </div>
+              <div>
+                <label
+                  htmlFor="edit-subject-semester"
+                  className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5"
+                >
+                  Semester
+                </label>
+                <select
+                  id="edit-subject-semester"
+                  value={editSubjSemester}
+                  onChange={(e) => setEditSubjSemester(e.target.value)}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs font-semibold text-white focus:outline-none cursor-pointer"
+                >
+                  <option value="AUTO">Auto (Batch 2024 → Sem 5)</option>
+                  <option value="5">Semester 5 (Batch 2024 · Odd)</option>
+                  <option value="6">Semester 6 (Batch 2024 · Even)</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Batch 2024 TI Cohort Assignment Checkboxes (TI24T / TI24I) */}
+            <div className="bg-slate-900/70 border border-slate-700 rounded-2xl p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold text-slate-300 uppercase tracking-wider">
+                  Assigned TI24 Classes ({editSubjBatchCodes.length} selected)
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditSubjBatchCodes(SUPPORTED_CLASS_OPTIONS.map((o) => o.code))
+                    }
+                    className="text-[10px] font-bold text-sky-300 hover:text-sky-200 cursor-pointer"
+                  >
+                    Select All TI24
+                  </button>
+                  <span className="text-slate-600">·</span>
+                  <button
+                    type="button"
+                    onClick={() => setEditSubjBatchCodes([])}
+                    className="text-[10px] font-bold text-slate-400 hover:text-slate-200 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {SUPPORTED_CLASS_OPTIONS.map((opt) => {
+                  const checked = editSubjBatchCodes.includes(opt.code);
+                  const computedSem = computeSemesterForPeriod(
+                    opt.code,
+                    editSubject.academicTerm || editSubject.academicPeriod || ACTIVE_ACADEMIC_PERIOD
+                  );
+                  return (
+                    <label
+                      key={opt.code}
+                      className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border cursor-pointer transition-all ${
+                        checked
+                          ? "bg-sky-500/20 border-sky-400 text-white"
+                          : "bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="font-mono text-xs font-extrabold">{opt.code}</p>
+                        <p className="text-[10px] text-slate-300">
+                          Batch {opt.batchYear} · Sem {computedSem ?? opt.currentSemester}
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleBatchCode(opt.code, setEditSubjBatchCodes)}
+                        className="w-4 h-4 accent-emerald-400 rounded cursor-pointer shrink-0"
+                      />
+                    </label>
+                  );
+                })}
+              </div>
             </div>
 
             <div>
@@ -1006,7 +1283,7 @@ export default function AdminDashboard() {
               </label>
               <input
                 type="text"
-                placeholder="e.g. Mon & Wed · 10:00 – 11:30 AM"
+                placeholder="e.g. Senin (Monday), 16:00 - 17:40 WIB"
                 value={editSubjSchedule}
                 onChange={(e) => setEditSubjSchedule(e.target.value)}
                 className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2.5 text-xs font-semibold text-white placeholder-slate-500 focus:outline-none focus:border-slate-500"
@@ -1115,6 +1392,108 @@ export default function AdminDashboard() {
                   </option>
                 ))}
               </select>
+            </div>
+
+            {/* Academic Term and Semester (Strictly Batch 2024 TI24*) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div>
+                <label
+                  htmlFor="new-subject-term"
+                  className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5"
+                >
+                  Academic Term
+                </label>
+                <select
+                  id="new-subject-term"
+                  value={newSubjTerm}
+                  onChange={(e) => setNewSubjTerm(e.target.value)}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs font-semibold text-white focus:outline-none cursor-pointer"
+                >
+                  {ADMIN_ASSIGNABLE_TERMS.map((t) => (
+                    <option key={t.value} value={t.value}>
+                      {t.value} ({t.termType === "ODD" ? "Odd" : "Even"})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label
+                  htmlFor="new-subject-semester"
+                  className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5"
+                >
+                  Semester (Batch 2024)
+                </label>
+                <select
+                  id="new-subject-semester"
+                  value={newSubjSemester}
+                  onChange={(e) => setNewSubjSemester(e.target.value)}
+                  className="w-full bg-slate-800 border border-slate-700 rounded-xl px-3 py-2.5 text-xs font-semibold text-white focus:outline-none cursor-pointer"
+                >
+                  <option value="AUTO">Auto (Odd → Sem 5, Even → Sem 6)</option>
+                  <option value="5">Semester 5 (Odd)</option>
+                  <option value="6">Semester 6 (Even)</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Batch 2024 TI Cohort Selector (TI24T / TI24I) */}
+            <div className="bg-slate-900/70 border border-slate-700 rounded-2xl p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-bold text-slate-300 uppercase tracking-wider">
+                  Assign to Batch 2024 TI Classes ({newSubjBatchCodes.length} selected)
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setNewSubjBatchCodes(SUPPORTED_CLASS_OPTIONS.map((o) => o.code))
+                    }
+                    className="text-[10px] font-bold text-sky-300 hover:text-sky-200 cursor-pointer"
+                  >
+                    All TI24
+                  </button>
+                  <span className="text-slate-600">·</span>
+                  <button
+                    type="button"
+                    onClick={() => setNewSubjBatchCodes([])}
+                    className="text-[10px] font-bold text-slate-400 hover:text-slate-200 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {SUPPORTED_CLASS_OPTIONS.map((opt) => {
+                  const checked = newSubjBatchCodes.includes(opt.code);
+                  const computedSem = computeSemesterForPeriod(opt.code, newSubjTerm);
+                  return (
+                    <label
+                      key={opt.code}
+                      className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border cursor-pointer transition-all ${
+                        checked
+                          ? "bg-sky-500/20 border-sky-400 text-white"
+                          : "bg-slate-800/70 border-slate-700 text-slate-300 hover:border-slate-500"
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <p className="font-mono text-xs font-extrabold">{opt.code}</p>
+                        <p className="text-[10px] text-slate-300">
+                          Batch {opt.batchYear} · Sem {computedSem ?? opt.currentSemester}
+                        </p>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleBatchCode(opt.code, setNewSubjBatchCodes)}
+                        className="w-4 h-4 accent-emerald-400 rounded cursor-pointer shrink-0"
+                      />
+                    </label>
+                  );
+                })}
+              </div>
+              <p className="text-[10px] text-slate-400">
+                Active 2026/2027 Gasal selections auto-enroll matching TI24* students; 2026/2027 Genap offerings are staged for after Gasal.
+              </p>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -1348,7 +1727,7 @@ export default function AdminDashboard() {
             {editRole === "STUDENT" && (
               <div>
                 <label className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5">
-                  TI Class Cohort (Batch 24 / 25 Only)
+                  TI Class Cohort (Batch 2024 Only)
                 </label>
                 <select
                   value={editClassCode}
@@ -1367,6 +1746,26 @@ export default function AdminDashboard() {
                 </p>
               </div>
             )}
+            <div>
+              <label
+                htmlFor="edit-user-temp-password"
+                className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider mb-1.5"
+              >
+                Reset Temporary Password (Optional)
+              </label>
+              <input
+                id="edit-user-temp-password"
+                type="password"
+                placeholder="Leave blank to keep current password (min 8 chars)"
+                value={editTempPassword}
+                onChange={(e) => setEditTempPassword(e.target.value)}
+                autoComplete="new-password"
+                className="w-full bg-slate-800 border border-slate-700 rounded-xl px-4 py-2.5 text-xs font-semibold text-white placeholder-slate-500 focus:outline-none focus:border-slate-500"
+              />
+              <p className="text-[10px] text-slate-400 mt-1">
+                If filled, sets a new temporary password and requires a password change on next login.
+              </p>
+            </div>
             <div className="flex gap-3 pt-2">
               <button onClick={() => setEditUser(null)} className="flex-1 bg-slate-700 text-white font-bold py-3 rounded-xl cursor-pointer hover:bg-slate-600 transition-all">Cancel</button>
               <button onClick={handleSaveEdit} disabled={saving} className="flex-1 bg-white text-[#0D1B3E] font-bold py-3 rounded-xl cursor-pointer hover:bg-slate-100 transition-all">

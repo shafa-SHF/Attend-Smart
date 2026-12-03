@@ -41,6 +41,27 @@ public class Subject extends PanacheMongoEntity {
     @BsonIgnore
     public String termStatus; // ACTIVE, QUEUED_AFTER_GASAL, ARCHIVED
 
+    @BsonIgnore
+    public boolean isCurrentTerm;
+
+    @BsonIgnore
+    public String academicTerm;
+
+    @BsonIgnore
+    public Integer semesterNumber;
+
+    @BsonIgnore
+    public String batchCode;
+
+    @BsonIgnore
+    public Integer batchYear;
+
+    @BsonIgnore
+    public List<Integer> batchYears = new ArrayList<>();
+
+    @BsonIgnore
+    public List<ClassOffering> offerings = new ArrayList<>();
+
     public boolean isStudentEnrolled(String studentId) {
         return studentId != null
                 && enrolledStudentIds != null

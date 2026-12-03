@@ -12,9 +12,11 @@ public class AttendanceRecord extends PanacheMongoEntity {
     public String sessionId;
     public Instant timestamp;
     public String status; // PRESENT, ABSENT, LATE
-    public List<String> verificationMethods; // QR, GPS, FACE
+    public List<String> verificationMethods; // QR, GPS, FACE, SURROUNDINGS_360
     public String location;
     public String facePhotoBase64;
+    public boolean surroundingsVerified;
+    public List<String> surroundingsSnapshotsBase64;
 
     @BsonIgnore
     public String studentName;

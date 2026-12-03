@@ -13,6 +13,7 @@ import {
 export default function StudentProfilePage() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [universityId, setUniversityId] = useState("");
   const [role, setRole] = useState("");
   const [id, setId] = useState("");
   const [classCode, setClassCode] = useState<string>("");
@@ -30,6 +31,7 @@ export default function StudentProfilePage() {
         const profile = await usersApi.me();
         setName(profile.name);
         setEmail(profile.email);
+        setUniversityId(profile.universityId || "");
         setRole(profile.role);
         setId(profile.id);
         setClassCode(profile.classCode || "");
@@ -138,6 +140,7 @@ export default function StudentProfilePage() {
             <div className="space-y-3">
               {[
                 { label: "Full Name", value: name },
+                { label: "University ID (Batch 2024)", value: universityId || "—" },
                 { label: "Email", value: email },
                 {
                   label: "Assigned Class",

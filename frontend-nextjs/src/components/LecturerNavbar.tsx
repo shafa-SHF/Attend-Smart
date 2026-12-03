@@ -30,6 +30,7 @@ export default function LecturerNavbar() {
   const handleLogout = () => {
     document.cookie = "attendsmart_token=; path=/; max-age=0";
     document.cookie = "attendsmart_role=; path=/; max-age=0";
+    document.cookie = "attendsmart_must_change_password=; path=/; max-age=0";
     localStorage.clear();
     router.push("/login");
   };

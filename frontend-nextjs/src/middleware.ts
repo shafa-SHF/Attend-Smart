@@ -22,6 +22,15 @@ export function middleware(request: NextRequest) {
     return NextResponse.redirect(loginUrl);
   }
 
+  // Enforce mandatory first-login password change before allowing dashboard access
+  const mustChangePassword = request.cookies.get("attendsmart_must_change_password")?.value === "true";
+  if (mustChangePassword) {
+    const loginUrl = new URL("/login", request.url);
+    loginUrl.searchParams.set("redirect", pathname);
+    loginUrl.searchParams.set("forcePasswordChange", "1");
+    return NextResponse.redirect(loginUrl);
+  }
+
   // Role-based route guard
   const role = request.cookies.get("attendsmart_role")?.value;
 
