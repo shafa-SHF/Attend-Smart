@@ -117,6 +117,7 @@ export default function AdminDashboard() {
   const [search, setSearch] = useState("");
   const [subjectPeriodFilter, setSubjectPeriodFilter] = useState<string>(ACTIVE_ACADEMIC_PERIOD);
   const [subjectBatchFilter, setSubjectBatchFilter] = useState<Batch2024FilterValue>("ALL");
+  const [showCheckinFaces, setShowCheckinFaces] = useState(false);
 
   const [isMounted, setIsMounted] = useState(false);
   useEffect(() => setIsMounted(true), []);
@@ -923,9 +924,41 @@ export default function AdminDashboard() {
         {/* Check-ins Feed Tab */}
         {activeTab === 'checkins' && (
           <div className="bg-[#0D1B3E] border border-slate-800 rounded-2xl overflow-hidden shadow-lg">
-            <div className="p-5 border-b border-slate-800">
-              <h2 className="text-sm font-extrabold text-white">Live Attendance Check-ins</h2>
-              <p className="text-xs text-slate-400 mt-1">Real-time location and biometric verifications.</p>
+            <div className="p-5 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-extrabold text-white">Live Attendance Check-ins</h2>
+                <p className="text-xs text-slate-400 mt-1">
+                  Real-time location and biometric verifications. Face thumbnails are hidden by default for privacy.
+                </p>
+              </div>
+              <button
+                id="toggle-checkin-faces-btn"
+                type="button"
+                onClick={() => setShowCheckinFaces((prev) => !prev)}
+                aria-pressed={showCheckinFaces}
+                className={`shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-bold transition-all cursor-pointer w-fit ${
+                  showCheckinFaces
+                    ? "bg-amber-500/15 border-amber-500/40 text-amber-300 hover:bg-amber-500/25"
+                    : "bg-slate-800/80 border-slate-700 text-slate-200 hover:bg-slate-700/80 hover:border-slate-600"
+                }`}
+              >
+                {showCheckinFaces ? (
+                  <>
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M3.98 8.223A10.477 10.477 0 001.934 12C3.226 16.338 7.244 19.5 12 19.5c.993 0 1.953-.138 2.863-.395M6.228 6.228A10.45 10.45 0 0112 4.5c4.756 0 8.773 3.162 10.065 7.498a10.523 10.523 0 01-4.293 5.774M6.228 6.228L3 3m3.228 3.228l3.65 3.65m7.894 7.894L21 21m-3.228-3.228l-3.65-3.65m0 0a3 3 0 10-4.243-4.243m4.242 4.242L9.88 9.88" />
+                    </svg>
+                    Hide Faces
+                  </>
+                ) : (
+                  <>
+                    <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z" />
+                      <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                    </svg>
+                    Show Faces
+                  </>
+                )}
+              </button>
             </div>
             
             {attendanceRecords.length === 0 ? (
@@ -935,14 +968,28 @@ export default function AdminDashboard() {
                 {attendanceRecords.map((rec) => (
                   <div key={rec.id || Math.random().toString()} className="p-5 flex flex-col md:flex-row gap-5 items-start md:items-center hover:bg-slate-800/40 transition-all">
                     
-                    {/* Face Photo Thumbnail */}
-                    <div className="shrink-0 w-16 h-16 rounded-xl border border-slate-700 bg-slate-900 overflow-hidden flex items-center justify-center">
-                      {rec.facePhotoBase64 ? (
+                    {/* Face Photo Thumbnail (Privacy-masked by default; revealed only when auditing) */}
+                    <div
+                      className="shrink-0 w-16 h-16 rounded-xl border border-slate-700 bg-slate-900 overflow-hidden flex items-center justify-center relative"
+                      title={
+                        rec.facePhotoBase64 && !showCheckinFaces
+                          ? "Face thumbnail hidden for privacy — click 'Show Faces' to reveal while auditing"
+                          : undefined
+                      }
+                    >
+                      {rec.facePhotoBase64 && showCheckinFaces ? (
                         <img 
                           src={`data:image/jpeg;base64,${rec.facePhotoBase64}`} 
                           alt="Face Verified" 
                           className="w-full h-full object-cover"
                         />
+                      ) : rec.facePhotoBase64 ? (
+                        <div className="w-full h-full bg-slate-900/95 flex flex-col items-center justify-center gap-1 text-slate-400">
+                          <svg className="w-6 h-6 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
+                          </svg>
+                          <span className="text-[9px] font-extrabold uppercase tracking-wider text-slate-500">Private</span>
+                        </div>
                       ) : (
                         <svg className="w-6 h-6 text-slate-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />

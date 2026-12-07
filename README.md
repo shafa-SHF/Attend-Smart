@@ -66,7 +66,7 @@ Multi-term viewing is supported (`2026/2027 Gasal` active, plus prior/even terms
   - `/lecturer/live-panel` & `/lecturer/active-session`: Start/close live sessions (auto-closing any prior open session for the same subject), display the auto-refreshing rotating QR code with countdown bar, and monitor real-time Present / Late / Not Checked In counts.
   - `/lecturer/history`: Completed session archive with CSV and PDF attendance exports.
 - **Admin Console (`/admin/dashboard`):**
-  - System-wide metrics, live session monitoring, and attendance check-in audit log with captured verification snapshots.
+  - System-wide metrics, live session monitoring, and attendance check-in audit log with student face thumbnails masked by default for privacy (with an admin **Show / Hide Faces** audit toggle).
   - User management: create/edit accounts, provision lecturers with first-login password rotation, reset user passwords, and perform Admin-only Batch 2024 (`TI24T` / `TI24I`) class reassignments (syncing only the active term).
   - Subject & class offering management with grouped Batch 2024 roster assignment (`ClassRosterSelector`), enforcing read-only locks (`403 Forbidden`) on non-active academic terms.
 
@@ -200,7 +200,8 @@ Multi-term viewing is supported (`2026/2027 Gasal` active, plus prior/even terms
 | :---: | :---: |
 | ![Live Check-ins](./screenshots/localhost_3000_admin_dashboard%20%286%29.png) | ![Admin Profile](./screenshots/localhost_3000_admin_dashboard%20%288%29.png) |
 
-* **Real-Time Verification Audit:** Streams every student check-in with live facial snapshots, timestamps, room locations, attendance status (`PRESENT` / `LATE`), and completed verification badges (`QR`, `GPS`, `FACE`, `SURROUNDINGS_360`).
+* **Real-Time Verification Audit:** Streams every student check-in with timestamps, room locations, attendance status (`PRESENT` / `LATE`), and completed verification badges (`QR`, `GPS`, `FACE`, `SURROUNDINGS_360`).
+* **Privacy-First Face Masking:** Student face thumbnails are masked by default for privacy with a neutral `PRIVATE` placeholder, paired with an admin **Show / Hide Faces** audit toggle in the header so snapshots are revealed only when actively auditing.
 * **Admin Profile View:** Quick-access modal displaying administrator identity details (Name, Email, Role, and Admin ID).
 
 ---
