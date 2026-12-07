@@ -72,6 +72,139 @@ Multi-term viewing is supported (`2026/2027 Gasal` active, plus prior/even terms
 
 ---
 
+## 📱 Student Portal Walkthrough
+
+### 1. Multi-Role Authentication & Login
+![Student Login](./screenshots/localhost_3000_login.png)
+* **Role-Based Access:** Unified login portal supporting **Student**, **Lecturer**, and **Admin** roles.
+* **Quick Demo Testing:** Includes Batch 2024 Quick Autofill and mock biometric login options for rapid testing alongside standard email/password authentication.
+* **Security Enforcement:** Displays active multi-factor authentication notices (`QR + GPS + Biometrics`) and authentication logging.
+
+---
+
+### 2. Student Dashboard
+![Student Dashboard](./screenshots/localhost_3000_student_dashboard.png)
+* **Live Session Countdown:** Real-time countdown timer (`DD:HH:MM:SS`) highlighting the next scheduled lecture, room location, and lecturer.
+* **One-Tap Check-In:** Prominent **Scan QR to Check In** card to launch the multi-factor attendance workflow.
+* **Enrolled Course Overview:** Lists all active semester subjects with schedule details, assigned rooms, and live attendance status badges (`PRESENT`, `ABSENT`, or active term status).
+
+---
+
+### 3. QR Code Scanner
+![QR Scanner](./screenshots/localhost_3000_student_scan.png)
+* **Dual Input Modes:** Supports live webcam scanning of the lecturer's rotating QR code or uploading a QR screenshot/image directly.
+* **Step-by-Step Progress Tracker:** Guides students visually through **QR Scan → Location → Identity**.
+
+---
+
+### 4. Multi-Factor Proctored Verification (Geofence, Face & 360° Pan)
+| Step 1: Live Face Framing | Step 2: 360° Room Sweep | Verification Confirmed |
+| :---: | :---: | :---: |
+| ![Face Check](./screenshots/WhatsApp%20Image%202026-12-07%20at%2010.19.51%20PM.jpeg) | ![360 Pan](./screenshots/WhatsApp%20Image%202026-12-07%20at%2010.20.14%20PM.jpeg) | ![Verified](./screenshots/localhost_3000_student_verify%20%282%29.png) |
+
+* **GPS Geofence Validation:** Automatically verifies whether the student is inside the designated classroom boundary (`Inside Class Geofence (Pass)`).
+* **Live Face Check:** Captures and verifies the student's live facial framing inside an on-screen oval guide.
+* **360° Surroundings Pan:** Requires a guided `Left → Room Sweep → Right` camera pan to ensure physical presence in the classroom and prevent proxy attendance.
+* **Instant Confirmation:** Marks the student as `PRESENT` upon passing all checks.
+
+---
+
+### 5. Attendance Records, Analytics & Profile
+| Attendance Analytics & History | Student Profile Modal |
+| :---: | :---: |
+| ![Attendance Records](./screenshots/localhost_3000_student_records.png) | ![Student Profile](./screenshots/localhost_3000_student_records%20%281%29.png) |
+
+* **Automated Low-Attendance Alerts:** Flags subjects falling below the required **80% attendance threshold** to help students avoid exam eligibility issues.
+* **Subject-Wise Breakdown:** Visual progress bars and attendance percentages for every enrolled course, plus a **PDF Export** option.
+* **Audit-Ready Session Logs:** Filterable session history (`All`, `Present`, `Absent`) showing exact check-in timestamps and verification methods (`QR + GPS + FACE + SURROUNDINGS_360`).
+* **Student Profile View:** Quick-access modal displaying student account metadata (Name, Email, Role, and Student ID).
+
+---
+
+## 👨‍🏫 Lecturer Portal Walkthrough
+
+### 1. Provisioned Lecturer Authentication
+![Lecturer Login](./screenshots/localhost_3000_login%20%282%29.png)
+* **Admin-Provisioned Access:** Lecturer accounts are strictly provisioned by the system administrator to prevent unauthorized session creation.
+* **First-Time Password Setup:** Enforces personal password initialization upon initial login alongside standard security logging.
+
+---
+
+### 2. Lecturer Control Room (Dashboard)
+![Lecturer Control Room](./screenshots/localhost_3000_lecturer_dashboard.png)
+* **Next Scheduled Session Countdown:** Displays a live countdown (`DD:HH:MM:SS`) to the upcoming lecture with one-click **Generate QR** deployment.
+* **Custom Session Deployment:** Allows lecturers to launch ad-hoc or rescheduled sessions by selecting the active subject, floor, and classroom.
+* **Assigned Classes & Roster Preview:** Lists active term courses filtered by cohort (`TI24T` / `TI24I`) with quick access to enrolled student rosters.
+
+---
+
+### 3. Live Session & Dynamic Rotating QR Code
+![Live Session QR](./screenshots/localhost_3000_lecturer_dashboard%20%281%29.png)
+* **Anti-Proxy Dynamic QR:** Generates a session QR code that **auto-rotates every 20 seconds** to prevent students from sharing QR photos outside the classroom.
+* **Real-Time Attendance Counters:** Tracks **Present**, **Late** (after the 15-minute grace window), and **Not Checked In** counts live as students verify.
+* **Live Student Feed:** Streams verified student check-ins in real time until the lecturer closes the session.
+
+---
+
+### 4. Session History, Reporting & Lecturer Profile
+| Session History & Exports | Lecturer Profile Modal |
+| :---: | :---: |
+| ![Session History](./screenshots/localhost_3000_lecturer_history.png) | ![Lecturer Profile](./screenshots/localhost_3000_lecturer_history%20%281%29.png) |
+
+* **Comprehensive Session Audit:** Tracks total sessions held, live vs. closed status, unique session codes (`ATTEND-XXXXXXXX`), and overall attendance percentages.
+* **Search & Multi-Filter Controls:** Filter historical sessions by course, QR code, room, or date range (`Today`, `Last 7 Days`, `Last 30 Days`).
+* **One-Click Report Exports:** Export attendance records directly to **CSV** or **PDF** for academic reporting.
+* **Lecturer Profile View:** Quick-access modal displaying lecturer credentials (Name, Institutional Email, Role, and ID).
+
+---
+
+## 🛡️ Admin Portal Walkthrough
+
+### 1. Strict Administrator Authentication
+![Admin Login](./screenshots/localhost_3000_login_admin.png)
+* **Role-Enforced Security:** Validates both credentials and explicit `ADMIN` role privileges before granting access, blocking unauthorized student or lecturer logins.
+* **Controlled Provisioning:** Administrator accounts can only be provisioned directly by an existing system administrator.
+
+---
+
+### 2. Admin Console Overview
+![Admin Dashboard](./screenshots/localhost_3000_admin_dashboard.png)
+* **System-Wide Metrics:** Real-time KPI cards displaying **Total Students**, **Total Lecturers**, **Active Sessions**, and overall **Average Attendance**.
+* **Centralized Navigation:** Instant tab switching across **Dashboard**, **Subjects**, **Users**, and **Check-ins**.
+
+---
+
+### 3. Subject Offerings, Course Creation & Roster Management
+| Course Offerings Overview | Add New Subject | Manage Subject Enrollments |
+| :---: | :---: | :---: |
+| ![Subjects List](./screenshots/localhost_3000_admin_dashboard%20%281%29.png) | ![Add Subject](./screenshots/localhost_3000_admin_dashboard%20%282%29.png) | ![Manage Roster](./screenshots/localhost_3000_admin_dashboard%20%283%29.png) |
+
+* **Term & Cohort Filtering:** Manage Batch 2024 Informatics Engineering offerings (`TI24T` Regular and `TI24I` International) across active and queued semesters.
+* **Course Catalog Provisioning:** Create new subjects with course codes, assigned lecturers, classroom floor/room mappings, and automatic cohort enrollment.
+* **Granular Roster Control:** Assign or update student enrollments per class cohort (`TI24T` / `TI24I`) or individual student level.
+
+---
+
+### 4. User Management & Lecturer Provisioning
+| User Directory & Role Filters | Provision Lecturer Account |
+| :---: | :---: |
+| ![User Management](./screenshots/localhost_3000_admin_dashboard%20%284%29.png) | ![Create Lecturer](./screenshots/localhost_3000_admin_dashboard%20%285%29.png) |
+
+* **Unified User Directory:** Search and filter all registered accounts by role (`All`, `Students`, `Lecturers`, `Admins`) with batch tags and password reset indicators.
+* **Admin-Provisioned Lecturer Onboarding:** Dedicated provisioning modal to create verified lecturer accounts with an initial temporary password that requires updating on first sign-in.
+
+---
+
+### 5. Live Multi-Factor Audit Log & Admin Profile
+| Live Check-in Verification Feed | System Admin Profile Modal |
+| :---: | :---: |
+| ![Live Check-ins](./screenshots/localhost_3000_admin_dashboard%20%286%29.png) | ![Admin Profile](./screenshots/localhost_3000_admin_dashboard%20%288%29.png) |
+
+* **Real-Time Verification Audit:** Streams every student check-in with live facial snapshots, timestamps, room locations, attendance status (`PRESENT` / `LATE`), and completed verification badges (`QR`, `GPS`, `FACE`, `SURROUNDINGS_360`).
+* **Admin Profile View:** Quick-access modal displaying administrator identity details (Name, Email, Role, and Admin ID).
+
+---
+
 ## Project Structure
 
 ```text
